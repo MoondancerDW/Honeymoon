@@ -1,10 +1,10 @@
 const keyActions = {
   'touch-orbit':'KeyU','touch-spectator':'KeyP','touch-seat':'KeyX','touch-wave':'KeyB','touch-dance':'KeyZ',
   'touch-drop':'KeyQ','touch-inventory':'KeyJ','touch-catalog':'KeyI','touch-chat':'KeyT',
-  'touch-teleport':'KeyG','touch-clock':'KeyL','touch-chisel':'KeyK','touch-chisel-size':'KeyK',
+  'touch-teleport':'KeyG','touch-clock':'KeyL','touch-chisel':'KeyK',
 };
 
-export function bindTouchControls({element,stick,enabled,sendKey,crouch,use,block,attack,repeat,pause}) {
+export function bindTouchControls({element,stick,enabled,sendKey,shapeWheel,crouch,use,block,attack,repeat,pause}) {
   const panel = element('touch-more-panel');
   const toggle = element('touch-more');
   const build = element('touch-build');
@@ -20,6 +20,8 @@ export function bindTouchControls({element,stick,enabled,sendKey,crouch,use,bloc
   let previous;
   let previousAction;
   const sprintButton=element('touch-sprint');
+  const chiselButton=element('touch-chisel-size');
+  let chiselPress;
 
   function extra(open) {
     panel.hidden=!open;
@@ -97,6 +99,31 @@ export function bindTouchControls({element,stick,enabled,sendKey,crouch,use,bloc
   for (const [id,code] of Object.entries(keyActions)) element(id).addEventListener('click',()=>{
     if (enabled()) pressKey(id,code);
   });
+  chiselButton.addEventListener('pointerdown',event=>{
+    if (event.button!==0 || chiselButton.disabled || chiselPress || !enabled() || !shapeWheel?.enabled()) return;
+    event.preventDefault();
+    const {pointerId,clientX:x,clientY:y}=event;
+    chiselButton.setPointerCapture(pointerId);
+    chiselButton.classList.add('holding');
+    chiselPress={pointerId,opened:false,timer:setTimeout(()=>{
+      if (chiselPress?.pointerId===pointerId) chiselPress.opened=shapeWheel.open({target:chiselButton,pointerId,x,y});
+    },220)};
+  });
+  function clearChiselPress(event) {
+    if (!chiselPress || event && event.pointerId!==chiselPress.pointerId) return;
+    const {pointerId,opened,timer}=chiselPress;
+    chiselPress=undefined;
+    clearTimeout(timer);
+    chiselButton.classList.remove('holding');
+    if (!event && chiselButton.hasPointerCapture(pointerId)) chiselButton.releasePointerCapture(pointerId);
+    if (opened) queueMicrotask(()=>extra(false));
+  }
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) chiselButton.addEventListener(type,clearChiselPress);
+  chiselButton.addEventListener('click',event=>{
+    if (!enabled() || chiselButton.disabled) return;
+    if (!shapeWheel?.enabled()) pressKey('touch-chisel-size','KeyK');
+    else if (!event.detail) shapeWheel.open();
+  });
   for (const [id,code] of [['touch-flight','KeyF'],['touch-camera','F5'],['touch-crawl','KeyV']]) {
     hold(id,pressed=>{if (pressed) pressKey(id,code);});
   }
@@ -120,6 +147,7 @@ export function bindTouchControls({element,stick,enabled,sendKey,crouch,use,bloc
   });
 
   function clear() {
+    clearChiselPress();
     attack(false);
     if (joystick!==undefined && pad.hasPointerCapture(joystick)) pad.releasePointerCapture(joystick);
     joystick=undefined;

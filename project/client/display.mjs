@@ -51,8 +51,20 @@ function partGeometry(pointsPerBox) {
   return geometry;
 }
 
+function reservePartVertices(object,count) {
+  let position = object.geometry.attributes.position;
+  if (position.count < count) {
+    const previous = object.geometry;
+    object.geometry = new THREE.BufferGeometry();
+    position = new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    object.geometry.setAttribute('position',position);
+    previous.dispose();
+  }
+  return position;
+}
+
 function drawPart(object, {x, y, z, boxes}, vertices, padding = 0) {
-  const position = object.geometry.attributes.position;
+  const position = reservePartVertices(object,boxes.length*vertices.length);
   let vertex = 0;
   for (const box of boxes) {
     for (const corner of vertices) {
@@ -69,15 +81,7 @@ function drawPart(object, {x, y, z, boxes}, vertices, padding = 0) {
 
 function drawModelPreview(object, {x, y, z, surfaces}) {
   const vertices = [0, 1, 2, 0, 2, 3];
-  let position = object.geometry.attributes.position;
-  const count = surfaces.length * vertices.length;
-  if (position.count < count) {
-    const previous = object.geometry;
-    object.geometry = new THREE.BufferGeometry();
-    position = new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage);
-    object.geometry.setAttribute('position', position);
-    previous.dispose();
-  }
+  const position = reservePartVertices(object,surfaces.length*vertices.length);
   let vertex = 0;
   for (const {positions} of surfaces) {
     for (const corner of vertices) {
@@ -1701,7 +1705,8 @@ export class Display {
       selection = null;
       placement = null;
     }
-    const detail = selection?.voxel !== undefined ? `voxel:${selection.voxel}:${selection.chiselSize ?? 1}` : selection?.partSlot;
+    const detail = selection?.voxel !== undefined ?
+      `voxel:${selection.voxel}:${selection.chiselBrushKey ?? selection.chiselSize ?? 1}` : selection?.partSlot;
     this.partOutline.visible = detail !== undefined;
     this.outline.visible = Boolean(selection) && detail === undefined;
     if (this.partOutline.visible) {

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#141f25">
   <meta name="apple-mobile-web-app-title" content="Lilium Moonlight">
-  <meta name="honeymoon-build" content="40">
+  <meta name="honeymoon-build" content="41">
   <link rel="icon" type="image/png" href="/honeymoon-icon-192.png">
   <link rel="apple-touch-icon" href="/honeymoon-icon-192.png">
   <link rel="manifest" href="/honeymoon.webmanifest">
@@ -111,6 +111,7 @@
       <button id="teleport-reload" type="button" hidden>Перезагрузить игру</button>
     </section>
     <div id="aim" aria-hidden="true"></div>
+    <div id="chisel-wheel" role="group" aria-label="Форма резца" hidden></div>
     <header class="top">
       <div class="tools">
         <button id="clock-toggle" type="button" aria-label="Игровое время (L)" disabled>12:00</button>
@@ -298,7 +299,7 @@
                   </section>
                   <div class="context-keys">
                     <span id="micro-hint" hidden>ПКМ — поставить деталь · R — выбрать позицию · E — действие</span>
-                    <span id="chisel-hint" role="status" hidden>Резец 1/8 · Shift+K — сменить размер · ЛКМ — убрать · ПКМ — добавить · O/СКМ — взять кусок</span>
+                    <span id="chisel-hint" role="status" hidden>Резец · удерживайте Shift+K для выбора формы</span>
                     <span id="flight-status" role="status" hidden>Полёт · Пробел вверх · Ctrl/C вниз · Shift — ускориться</span>
                     <span id="seat-status" role="status" hidden>Сидите · E — встать</span>
                     <span id="orbit-status" role="status" hidden>Свободный обзор · U — выйти</span>
@@ -647,7 +648,7 @@
         <button id="touch-drop" type="button">Выбросить</button>
         <button id="touch-alternative" type="button">Другое действие</button>
         <button id="touch-chisel" type="button" aria-pressed="false">Резец</button>
-        <button id="touch-chisel-size" type="button" disabled>Размер резца · 1/8</button>
+        <button id="touch-chisel-size" type="button" aria-controls="chisel-wheel" disabled>Форма резца · Куб 1/8</button>
         <button id="touch-rotate" type="button" hidden>Поворот</button>
         <button id="touch-wave" type="button">Приветствие</button>
         <button id="touch-dance" type="button">Танец</button>

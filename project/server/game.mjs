@@ -36,8 +36,10 @@ import { CREATIVE_BOAT_KEY,CREATIVE_FRAME_KEY,CREATIVE_INVISIBLE_FRAME_KEY,CREAT
 import { fluidAt, fluidCurrent, liquidLevel, movementMedium } from '../world/block-movement.mjs';
 import { canLogLiquid, liquidCavity, liquidCell, liquidKind } from '../world/logged-fluid.mjs';
 import { FAKE_WATER, bucketKeys, fluidState, fluidSurface, plantBlock } from '../world/fluid-state.mjs';
-import { isChiselMaterial, voxelBrush, voxelKey, voxelMaterialAt, voxelRemovalBrush, voxelSelectionBoxes,
+import { isChiselMaterial, voxelBrush, voxelKey, voxelMaterialAt, voxelPieceAt, voxelRemovalBrush, voxelSelectionBoxes,
   VOXEL_COUNT, VOXEL_MATERIAL_LIMIT, writeVoxelBrush } from '../world/voxel-chisel.mjs';
+import {chiselShapeRotationCount,isChiselShape,shapedChiselBrush} from '../world/chisel-shapes.mjs';
+import {shapedChiselCut} from '../world/chisel-strokes.mjs';
 import { chiselMaterialKey, chiselPlacementAtHit, chiselSourceVolume, chiselVoxelAtHit } from '../world/chisel-surface.mjs';
 import {JUMP_CHARGE_BONUS,JUMP_CHARGE_LIMIT,JUMP_CHARGE_RECHARGE_MS,MAGIC_TELEPORT_COOLDOWN_MS,MAGIC_TELEPORT_HORIZONTAL,
   MAGIC_TELEPORT_VERTICAL,ponyAbilities} from '../world/pony-abilities.mjs';
@@ -225,6 +227,14 @@ function normalizeAction(body) {
       throw new RequestError(400, 'invalid_voxel');
     }
     input.voxel = body.voxel;
+    if (body.brush !== undefined) {
+      const {id,size,rotation=0} = body.brush ?? {};
+      if (body.type === 'copy_voxel' || body.size !== undefined || typeof id !== 'string' || !isChiselShape(id,size) ||
+          !Number.isInteger(rotation) || rotation < 0 || rotation >= chiselShapeRotationCount(id)) {
+        throw new RequestError(400,'invalid_voxel');
+      }
+      input.brush = {id,size,rotation};
+    }
     if (body.type !== 'copy_voxel' && body.size !== undefined) {
       if (body.size !== 1 && body.size !== 2) throw new RequestError(400, 'invalid_voxel');
       if (body.size === 2) input.size = 2;
@@ -1255,7 +1265,7 @@ export function createGame(base, store, geometry, {
   }
 
   function editVoxels(player, input, current) {
-    const {x, y, z, type, hit, voxel, size = 1} = input;
+    const {x, y, z, type, hit, voxel, size = 1, brush:form} = input;
     const position = playerSight(player);
     if (type === 'place_voxel') {
       const multipart = isMicroblockCell(cellView(current));
@@ -1272,18 +1282,20 @@ export function createGame(base, store, geometry, {
       const next = chiselPlacementAtHit(against, surface.hit, surface.face,
         surface.partSlot === undefined ? anchor.voxels : undefined, surface.partSlot, surface.voxel);
       if (!next || !samePoint(next, input) || next.voxel !== voxel) throw new RequestError(403, 'outside_reach');
-      const brush = voxelBrush(voxel, size);
+      const brush = form ? shapedChiselBrush(voxel,form.id,form.size,surface.face,form.rotation) : voxelBrush(voxel,size);
+      if (!brush) throw new RequestError(409,'invalid_voxel');
       if (brush.indices.some(index => voxelMaterialAt(current.voxels, index))) throw new RequestError(409, 'occupied');
       const materials = current.voxels?.materials;
       if (materials?.length >= VOXEL_MATERIAL_LIMIT && !materials.includes(material)) {
         throw new RequestError(409, 'voxel_material_limit');
       }
-      const {box} = brush;
-      if (chiselMaterialShape(material).solid && activePositions(player).some(feet => physical.overlapsBox(feet, x, y, z, box))) {
+      const boxes = brush.boxes ?? [brush.box];
+      if (chiselMaterialShape(material).solid &&
+          activePositions(player).some(feet => boxes.some(box => physical.overlapsBox(feet,x,y,z,box)))) {
         throw new RequestError(409, 'occupied');
       }
       const layer = multipart ? store.worldRevision() + 1 : 0;
-      const nextVoxels = writeVoxelBrush(current.voxels, brush, material, layer);
+      const nextVoxels = writeVoxelBrush(current.voxels,brush,material,layer,form);
       return writeVoxels(player, current, nextVoxels, material);
     }
 
@@ -1297,13 +1309,17 @@ export function createGame(base, store, geometry, {
     const material = chiselMaterialKey(current.voxels ? voxelMaterialAt(current.voxels, voxel) : current.cell);
     if (!material) throw new RequestError(409, 'empty_cell');
     if (type === 'copy_voxel') {
+      const piece = voxelPieceAt(current.voxels,voxel);
       const size = current.voxels && voxelRemovalBrush(current.voxels, voxel, 2).indices.length === 8 ? 2 : 1;
-      return {worldRevision: store.worldRevision(), changes: [], effects: [], material, size};
+      return {worldRevision: store.worldRevision(), changes: [], effects: [], material, size,
+        ...(piece && {brush:{id:piece.id,size:piece.size}})};
     }
     const voxels = current.voxels ?? chiselSourceVolume(current.cell, geometry.shapeFor(cellView(current),
       (dx, dy, dz) => cellView(getCurrent(x + dx, y + dy, z + dz))));
-    const brush = voxelRemovalBrush(current.voxels, voxel, size);
-    return writeVoxels(player,current,writeVoxelBrush(voxels,brush,null),null,breakEffect(current,undefined,material,[brush.box]));
+    const brush = form ? shapedChiselCut(current.voxels,voxel,surface.face,form) : voxelRemovalBrush(current.voxels,voxel,size);
+    if (!brush || !brush.indices.some(index => voxelMaterialAt(voxels,index))) throw new RequestError(409,'empty_cell');
+    return writeVoxels(player,current,writeVoxelBrush(voxels,brush,null),null,
+      breakEffect(current,undefined,material,brush.boxes ?? [brush.box]));
   }
 
   function editLiquid(player, input, current) {
@@ -1611,7 +1627,7 @@ export function createGame(base, store, geometry, {
       return {...output,...inventory.copyToFreeSlot(player,inventory.read(player).selected)};
     }
     const {type,x,y,z}=input;
-    if (unlimitedActions.has(type)||type==='drop_item'&&(input.key!==undefined||input.clone)) {
+    if (input.brush || unlimitedActions.has(type)||type==='drop_item'&&(input.key!==undefined||input.clone)) {
       throw new RequestError(403,'creative_only');
     }
     if (type==='remove_liquid') throw new RequestError(403,'bucket_required');

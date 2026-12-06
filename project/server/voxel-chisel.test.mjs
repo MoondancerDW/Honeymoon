@@ -6,7 +6,10 @@ import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import * as geometry from '../world/geometry.mjs';
-import {decodeVoxels, voxelBrush, voxelIndex, voxelKey, voxelMaterialAt} from '../world/voxel-chisel.mjs';
+import {decodeVoxels, voxelBrush, voxelIndex, voxelKey, voxelMaterialAt, voxelPieceAt} from '../world/voxel-chisel.mjs';
+import {createGame} from './game.mjs';
+import {openStore} from './store.mjs';
+import {createSurvival} from './survival.mjs';
 import {createHoneymoonServer} from './index.mjs';
 import {chiselVoxelAtHit} from '../world/chisel-surface.mjs';
 
@@ -195,4 +198,48 @@ test('voxel edits preserve ownership, material, revision and exact hit through s
   await restart(fixture('level-reimported',true));
   assert.equal((await request('world',undefined,a)).body.overrides.some(cell => cell.x === cube.x && cell.z === cube.z),false);
   assert.equal(app.game.conflicts.find(cell => cell.x === cube.x && cell.z === cube.z)?.reason,'original_cell_changed');
+});
+
+test('creative shapes keep their exact footprint after precise cuts and survive a store round trip',t=>{
+  const store = openStore(':memory:');
+  t.after(()=>store.close());
+  const survival = createSurvival(store,'creative');
+  const {id} = store.createPlayer();
+  const game = createGame(fixture(),store,geometry,{allowRemoval:true,modules:[],survival});
+  game.session(id);
+  let sequence = 0;
+  const act = (type,fields) => game.action(id,command(type,'chisel-shape-'+ (++sequence),cube,0,fields));
+  const form = {id:'hollow',size:3,rotation:0};
+  const aim = {x:8.1875,y:1,z:10.1875};
+  const palette = {against:{...cube,y:0},hit:aim,material:planks,voxel:voxelIndex(1,0,1),brush:form};
+  assert.throws(()=>act('place_voxel',{...palette,brush:{...form,rotation:1}}),{code:'invalid_voxel'});
+  assert.throws(()=>act('place_voxel',{...palette,size:2}),{code:'invalid_voxel'});
+  survival.setMode(id,'game');
+  assert.equal(act('place_voxel',palette).output.error,'creative_only');
+  survival.setMode(id,'creative');
+
+  const result = act('place_voxel',palette);
+  assert.equal(result.status,200,JSON.stringify(result.output));
+  const placed = result.output.changes[0];
+  const stored = store.getEdit(cube.x,cube.y,cube.z).voxels;
+  assert.deepEqual(stored,placed.voxels);
+  assert.equal(decodeVoxels(stored).filter(Boolean).length,144);
+  assert.equal(voxelMaterialAt(stored,voxelIndex(4,1,4)),null);
+  const surface = {...aim,y:1.375};
+  const sample = voxelIndex(1,2,1);
+  const visible = {voxel:sample,hit:surface,expectedRevision:placed.revision};
+  const copied = act('copy_voxel',visible);
+  assert.equal(copied.status,200,JSON.stringify(copied.output));
+  assert.deepEqual(copied.output.brush,{id:'hollow',size:3});
+
+  const cut = act('remove_voxel',{...visible,size:1});
+  assert.equal(cut.status,200,JSON.stringify(cut.output));
+  const clipped = cut.output.changes[0];
+  assert.equal(voxelPieceAt(clipped.voxels,sample),null);
+  const nextSample = voxelIndex(0,2,1);
+  assert.equal(voxelPieceAt(clipped.voxels,nextSample).indices.length,143);
+  const removed = act('remove_voxel',{expectedRevision:clipped.revision,
+    voxel:nextSample,hit:{...surface,x:8.0625},brush:form});
+  assert.equal(removed.status,200,JSON.stringify(removed.output));
+  assert.equal(removed.output.changes[0].cell,null);
 });

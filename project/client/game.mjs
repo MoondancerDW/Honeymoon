@@ -47,6 +47,9 @@ import {createItemFlights} from './item-flight.mjs';
 import {chiselMaterialShape, signFor} from '../world/geometry.mjs';
 import {creativeMicroblock,signItemKey,signPlacementCell} from '../world/creative-items.mjs';
 import {isChiselMaterial, voxelBrush, voxelKey, voxelMaterialAt, voxelRemovalBrush, VOXEL_MATERIAL_LIMIT} from '../world/voxel-chisel.mjs';
+import {chiselShapeGroups,chiselShapeIcon,chiselShapeRotationCount,isChiselShape,shapedChiselBrush} from '../world/chisel-shapes.mjs';
+import {shapedChiselCut} from '../world/chisel-strokes.mjs';
+import {createChiselWheel} from './chisel-wheel.mjs';
 import {chiselMaterialKey, chiselPlacementAtHit, chiselVoxelAtHit} from '../world/chisel-surface.mjs';
 import {createMovementSync} from './movement-sync.mjs';
 import {supportsFarTerrain} from './far-terrain.mjs';
@@ -88,6 +91,7 @@ const touchRotate = element('touch-rotate');
 const chiselHint = element('chisel-hint');
 const touchChisel = element('touch-chisel');
 const touchChiselSize = element('touch-chisel-size');
+const chiselWheel = createChiselWheel(element('chisel-wheel'),{icon:chiselShapeIcon,commit:setChiselBrush});
 const touchCopy = element('touch-copy');
 const signEditor = element('sign-editor');
 const signFields = [...element('sign-form').querySelectorAll('input')];
@@ -111,7 +115,7 @@ let world, view, movement, position, selection, clipboard, worldRevision = 0;
 let worldCheckpoint, terrainPreload, terrainCacheConfiguration;
 let heldPart = null, heldPonyPart, partRotation = 0, placement = null, placementKey = '';
 let heldSofa = null, sofaTurns = 0;
-let chiseling = false, chiselMaterial = null, chiselSize = 1;
+let chiseling = false, chiselMaterial = null, chiselSize = 1, chiselShape = 'cube-1', chiselRotation = 0;
 let heldVersion = 0;
 let fromCreative = false;
 let heldCreativeItem = null;
@@ -216,6 +220,7 @@ const profile = new PlayerProfile({nickname:element('nickname'), skin:element('p
   clear:element('clear-skin'), label:element('player-name')}, notice);
 const accessUi=createAccessUi({element,post});
 const pause = () => {
+  chiselWheel.cancel();
   nextAttack = Infinity;
   repeatPlacement = false;
   keys.clear();
@@ -349,6 +354,9 @@ function updateGameMode(next) {
   creativeToggle.hidden=modeUi.active&&!modeUi.creative;
   element('touch-catalog').hidden=modeUi.active&&!modeUi.creative;
   touchCopy.hidden=modeUi.active&&!modeUi.creative;
+  if (!modeUi.creative && hasShapedChisel()) setChiselBrush({id:'cube-1',size:1});
+  if (!modeUi.creative || next.death) chiselWheel.cancel();
+  updateChiselHint();
   element('touch-spectator').hidden=!next.admin;
   inventoryToggle.disabled=spectator&&!next.admin;
   setWorldAdmin(next.admin);
@@ -1049,6 +1057,7 @@ function setPlaying(active) {
   entry.hidden = active;
   pauseMenu.show(!active && entered);
   if (!active) {
+    chiselWheel.cancel();
     repeatPlacement = false;
     keys.clear();
     jump = false;
@@ -1624,7 +1633,7 @@ function updatePlacement(target) {
   const adjacentLoaded = world.hasChunk(x+dx,z+dz);
   const revision = world.revisionAt(x,y,z);
   if (chiseling) {
-    const key = `voxel,${chiselSize},${x},${y},${z},${target.voxel},${partSlot},${target.offset},${revision},${adjacentRevision},${adjacentLoaded},` +
+    const key = `voxel,${chiselShape},${chiselSize},${chiselRotation},${x},${y},${z},${target.voxel},${partSlot},${target.offset},${revision},${adjacentRevision},${adjacentLoaded},` +
       `${Math.floor(hit.x * 8)},${Math.floor(hit.y * 8)},${Math.floor(hit.z * 8)}`;
     if (key !== placementKey) {
       placementKey = key;
@@ -1653,29 +1662,36 @@ function previewVoxel(target) {
   const {minX,maxX,minY,maxY,minZ,maxZ} = world.manifest.bounds;
   if (x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ || !world.hasChunk(x,z)) return null;
   const old = world.cellAt(x,y,z);
-  const {box, indices} = voxelBrush(voxel, chiselSize);
+  const brush = hasShapedChisel() ?
+    shapedChiselBrush(voxel,chiselShape,chiselSize,target.offset,chiselRotation) : voxelBrush(voxel,chiselSize);
+  if (!brush) return null;
   let unavailable = null;
   if (old?.fluid) unavailable = 'drain_liquid_first';
   else if (old && (!old.voxels && !isMicroblockCell(old) ||
-      indices.some(index => voxelMaterialAt(old.voxels, index)))) unavailable = 'occupied';
+      brush.indices.some(index => voxelMaterialAt(old.voxels, index)))) unavailable = 'occupied';
   else if (old?.voxels?.materials.length >= VOXEL_MATERIAL_LIMIT && !old.voxels.materials.includes(chiselMaterial)) {
     unavailable = 'voxel_material_limit';
   }
   const against = {x:target.x,y:target.y,z:target.z};
   if (target.partSlot !== undefined) against.partSlot = target.partSlot;
-  return {...next, boxes:[box], against, unavailable, solid:chiselMaterialShape(chiselMaterial).solid};
+  return {...next,boxes:brush.boxes ?? [brush.box],against,unavailable,solid:chiselMaterialShape(chiselMaterial).solid};
 }
 
 function cyclePlacement() {
-  if (chiseling || acting) return;
+  if (acting || chiselWheel.active) return;
+  if (chiseling) {
+    chiselRotation = (chiselRotation + 1) % chiselShapeRotationCount(chiselShape);
+    return;
+  }
   if (heldPart) partRotation++;
   if (heldSofa) sofaTurns = (sofaTurns + 1) & 3;
 }
 
 function updatePlacementHints() {
   microHint.hidden = !(heldPart || heldSofa) || chiseling;
-  touchRotate.hidden = microHint.hidden;
-  touchRotate.setAttribute('aria-label', heldSofa ? 'Повернуть сиденье' : 'Сменить позицию детали');
+  touchRotate.hidden = chiseling ? chiselShapeRotationCount(chiselShape) === 1 : microHint.hidden;
+  touchRotate.setAttribute('aria-label', chiseling ? 'Повернуть форму резца' :
+    heldSofa ? 'Повернуть сиденье' : 'Сменить позицию детали');
   microHint.textContent = heldSofa ? 'ПКМ — поставить сиденье · R — повернуть' :
     'ПКМ — поставить деталь · R — выбрать позицию · E — действие';
 }
@@ -1697,6 +1713,7 @@ function updateWeather(weather) {
 
 function toggleChisel() {
   chiseling = !chiseling;
+  if (!chiseling) chiselWheel.cancel();
   if (chiseling && !chiselMaterial && isChiselMaterial(clipboard)) chiselMaterial = chiselMaterialKey(clipboard);
   placementKey = '';
   placement = null;
@@ -1706,20 +1723,49 @@ function toggleChisel() {
   touchChisel.setAttribute('aria-pressed', String(chiseling));
 }
 
+const hasShapedChisel = () => isChiselShape(chiselShape,chiselSize);
+const selectedChiselBrush = () => ({id:chiselShape,size:chiselSize,rotation:chiselRotation});
+
 function updateChiselHint() {
-  const size=`1/${8 / chiselSize}`;
-  chiselHint.textContent = `Резец ${size} · Shift+K — сменить размер · ЛКМ — убрать · ПКМ — добавить · O/СКМ — взять кусок`;
+  const label = chiselShapeGroups.find(group=>group.id===chiselShape).label;
+  const form = hasShapedChisel() ? `${label} ${chiselSize}/8` : label;
+  const control = modeUi.creative ? 'удерживайте Shift+K — колесо форм' : 'Shift+K — сменить размер';
+  const rotate = chiselShapeRotationCount(chiselShape) > 1 ? ' · R — повернуть' : '';
+  chiselHint.textContent = `Резец · ${form} · ${control}${rotate} · ЛКМ — убрать · ПКМ — добавить · O/СКМ — взять кусок`;
   touchCopy.title = chiseling ? 'Взять кусок' : 'Копировать';
-  touchCopy.setAttribute('aria-label', touchCopy.title);
-  touchChiselSize.textContent = `Размер резца · ${size}`;
+  touchCopy.setAttribute('aria-label',touchCopy.title);
+  touchChiselSize.textContent = `${modeUi.creative ? 'Форма резца' : 'Размер резца'} · ${form}`;
   touchChiselSize.disabled = !chiseling;
+}
+
+function setChiselBrush({id,size}) {
+  const group = chiselShapeGroups.find(entry=>entry.id===id);
+  if (!group?.sizes.includes(size) || !modeUi.creative && isChiselShape(id,size)) return;
+  if (id !== chiselShape) chiselRotation = 0;
+  chiselShape = id;
+  chiselSize = size;
+  placementKey = '';
+  updateChiselHint();
+  updatePlacementHints();
 }
 
 function toggleChiselSize() {
   if (!chiseling || acting) return;
-  chiselSize = chiselSize === 1 ? 2 : 1;
-  placementKey = '';
-  updateChiselHint();
+  const size = chiselSize === 1 ? 2 : 1;
+  setChiselBrush({id:`cube-${size}`,size});
+}
+
+const canChooseChiselShape = () => chiseling && modeUi.creative && playing && !spectator && !orbitHeading &&
+  !acting && !resetting && !modeUi.death && !menuOpen() && teleportLoading.hidden;
+
+function openChiselWheel(touch) {
+  if (!canChooseChiselShape() || !chiselWheel.open({selection:selectedChiselBrush(),touch})) return false;
+  keys.clear();
+  setAutoMovement(null);
+  movement?.releaseJumpCharge();
+  jump = repeatPlacement = false;
+  nextAttack = Infinity;
+  return true;
 }
 
 function updateSelection(force = false) {
@@ -1736,8 +1782,8 @@ function updateSelection(force = false) {
   const {x,y,z} = position;
   const {yaw,pitch} = heading;
   const origin = view.sightOrigin(position,seat ? SEATED_EYE : EYE);
-  const stamp = [x,y,z,yaw,pitch,...origin,view.perspective,selectionRevision,metrics.chunksLoaded,chiseling,chiselSize,seat,
-    movement.stance];
+  const stamp = [x,y,z,yaw,pitch,...origin,view.perspective,selectionRevision,metrics.chunksLoaded,chiseling,
+    chiselShape,chiselSize,chiselRotation,seat,movement.stance];
   const changed = force || !selectionInputs || stamp.some((value, index) => value !== selectionInputs[index]);
   const vehicleChanged=changed || world.minecarts.size || world.boats.size || seatTarget;
   if (!vehicleChanged && !view.npcs && !modeUi.active && !world.droppedItems.size && !dropTarget) return;
@@ -1763,9 +1809,18 @@ function updateSelection(force = false) {
     solidSelectionDistance??=pick(world,origin,direction,false,true)?.length??Infinity;
     if (solidSelectionDistance<=dropTarget.depth) dropTarget=null;
   }
-  if (changed && chiseling && chiselSize === 2 && selection?.voxel !== undefined) {
-    selection.chiselSize = chiselSize;
-    selection.boxes = [voxelRemovalBrush(selection.cell.voxels, selection.voxel, chiselSize).box];
+  if (changed && chiseling && selection?.voxel !== undefined) {
+    const {cell,voxel,offset} = selection;
+    if (hasShapedChisel()) {
+      const cut = shapedChiselCut(cell.voxels,voxel,offset,selectedChiselBrush());
+      if (cut) {
+        selection.chiselBrushKey = [chiselShape,chiselSize,chiselRotation,...offset].join(',');
+        selection.boxes = cut.boxes;
+      }
+    } else if (chiselSize === 2) {
+      selection.chiselSize = chiselSize;
+      selection.boxes = [voxelRemovalBrush(cell.voxels,voxel,chiselSize).box];
+    }
   }
 }
 
@@ -1837,7 +1892,7 @@ function finishBow(release) {
 }
 
 async function action(type, sneaking = false, tapTool = false) {
-  if (modeUi.death) return;
+  if (modeUi.death || chiselWheel.active) return;
   if (type==='copy'&&!modeUi.creative) {notice('Копирование доступно в креативе'); return;}
   if (acting || resetting || spectator || !playing) return;
   updateCamera();
@@ -1990,7 +2045,10 @@ async function action(type, sneaking = false, tapTool = false) {
     request.voxel = target.voxel ?? chiselVoxelAtHit(target, target.hit, target.offset, target.cell.voxels, cell);
     if (request.voxel == null) { notice(messages.invalid_voxel); return; }
   }
-  if (type === 'remove_voxel' || type === 'place_voxel') request.size = chiseling ? chiselSize : 1;
+  if (type === 'remove_voxel' || type === 'place_voxel') {
+    if (chiseling && hasShapedChisel()) request.brush = selectedChiselBrush();
+    else request.size = chiseling ? chiselSize : 1;
+  }
   if (type === 'interact') {
     request.yaw = heading.yaw;
     if (sneaking) request.sneaking = true;
@@ -2067,7 +2125,8 @@ async function action(type, sneaking = false, tapTool = false) {
     if (type === 'copy_voxel' && selectedVersion === heldVersion) {
       chiselMaterial = result.body.material;
       if (!chiseling) {
-        chiselSize = result.body.size === 2 ? 2 : 1;
+        const size = result.body.size === 2 ? 2 : 1;
+        setChiselBrush(result.body.brush ?? {id:'cube-' + size,size});
         toggleChisel();
       }
       placementKey = '';
@@ -2106,7 +2165,8 @@ function tick(now) {
   const hasPredictionRoom=movementSync.canPredict(now);
   if (autoMovement && (stick.x || stick.z)) setAutoMovement(null);
   const openMenu=menuOpen();
-  const manualTravel=playing && !openMenu && !orbitHeading && !profileSwapPending;
+  if (chiselWheel.active && !canChooseChiselShape()) chiselWheel.cancel();
+  const manualTravel=playing && !openMenu && !chiselWheel.active && !orbitHeading && !profileSwapPending;
   const automaticTravel=!profileSwapPending && automaticTravelEnabled(openMenu);
   const travelling=manualTravel || automaticTravel;
   // Multiplayer menus capture controls, but gravity and moving fluids still act on the player.
@@ -2300,7 +2360,7 @@ function tick(now) {
     selection?.cell?.fluid === 'lava' ? `${attackHint} — убрать лаву` : '';
   const editing=wieldWorldEdit();
   const framedItem=!hitPlayer && !npcTarget && framedItemStack(frameTarget?.item);
-  const showTarget=view.showsTargetOverlay && !editing;
+  const showTarget=view.showsTargetOverlay && !editing && !chiselWheel.active;
   const aimedItem=showTarget && (dropTarget?.item || framedItem);
   const entry=aimedItem && entryForInventoryStack(aimedItem);
   const status = editing ? worldEdit.hint(touchMode) : !showTarget ? '' :
@@ -2325,7 +2385,8 @@ function tick(now) {
     orbit:Boolean(orbitHeading),chisel:chiseling,actionLabel:!chiseling && bagKind(inventoryStackAt(inventory.selected)?.key)?'Открыть сумку':
       seat?'Встать':npcTarget?(npcEdit?'Настроить NPC':'Диалог'):
       containerSpec(selection?.cell)?'Открыть':targetSeat?(targetSeat.bed?'Лечь':'Сесть'):undefined});
-  view.render(now, npcTarget||hitPlayer?null:selection, playing && !openMenu || automaticTravel, placement, document.hasFocus(),{x:eye[0],y:eye[1],z:eye[2]});
+  view.render(now,npcTarget||hitPlayer||chiselWheel.active?null:selection,playing && !openMenu || automaticTravel,
+    chiselWheel.active?null:placement,document.hasFocus(),{x:eye[0],y:eye[1],z:eye[2]});
   connection.frames(view.renderedFrames,now);
   if (diagnostics.active(now)) {
     const reason=!playing&&!automaticTravel?'paused':openMenu&&!automaticTravel?'menu':resetting || !teleportLoading.hidden?'teleport':
@@ -2475,7 +2536,10 @@ function bindControls() {
   document.addEventListener('pointerlockchange', () => {
     resuming = false;
     if (modeUi.death && !reviving && document.pointerLockElement === canvas) document.exitPointerLock();
-    if (document.pointerLockElement !== canvas) nextAttack = Infinity;
+    if (document.pointerLockElement !== canvas) {
+      nextAttack = Infinity;
+      if (!touchMode) chiselWheel.cancel();
+    }
     if (!document.pointerLockElement) pointerReleasedAt = performance.now();
     if (!touchMode && !menuOpen() && !modeUi.death) setPlaying(document.pointerLockElement === canvas);
   });
@@ -2487,11 +2551,21 @@ function bindControls() {
     }
   });
   document.addEventListener('mousemove', event => {
+    if (chiselWheel.active) {
+      chiselWheel.move(event.movementX,event.movementY);
+      return;
+    }
     if (!touchMode && playing && !menuOpen() && (document.pointerLockElement === canvas || event.target === canvas)) {
       look(event.movementX, event.movementY);
     }
   });
   document.addEventListener('keydown', event => {
+    if (chiselWheel.active) {
+      event.preventDefault();
+      if (event.code === 'Escape') chiselWheel.cancel();
+      else chiselWheel.keydown(event);
+      return;
+    }
     if (event.code === 'Enter' && entered && event.target?.closest?.('#entry :is(button,input,select,summary)')) return;
     const editable=event.target?.isContentEditable || event.target?.closest?.('input, textarea, select');
     if (entered && !modeUi.death && !editable && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -2583,8 +2657,9 @@ function bindControls() {
     }
     if (event.code === 'KeyK' && !resetting && !acting && !event.ctrlKey && !event.altKey && !event.metaKey) {
       event.preventDefault();
-      if (event.shiftKey) toggleChiselSize();
-      else toggleChisel();
+      if (!event.shiftKey) toggleChisel();
+      else if (modeUi.creative) openChiselWheel();
+      else toggleChiselSize();
       return;
     }
     if (event.code === 'KeyJ') creative.openInventory();
@@ -2618,6 +2693,10 @@ function bindControls() {
   });
   document.addEventListener('keyup', event => {
     keys.delete(event.code);
+    if (chiselWheel.active && ['KeyK','ShiftLeft','ShiftRight'].includes(event.code)) {
+      chiselWheel.release();
+      return;
+    }
     if (event.code==='Space') movement?.releaseJumpCharge();
     social.keyup(event);
     if (event.code === 'Escape' && resumeOnEscape) {
@@ -2630,6 +2709,7 @@ function bindControls() {
     if (event.button === 2) { repeatPlacement = false;finishBow(true); }
   }, {capture:true});
   window.addEventListener('blur', () => {
+    chiselWheel.cancel();
     finishBow(false);
     nextAttack = Infinity;
     repeatPlacement = resumeOnEscape = resuming = false;
@@ -2639,7 +2719,7 @@ function bindControls() {
     social.blur();
   });
   canvas.addEventListener('mousedown', event => {
-    if (touchMode || menuOpen()||modeUi.death) return;
+    if (touchMode || menuOpen() || modeUi.death || chiselWheel.active) return;
     if (!playing) {
       if (entered && event.button === 0) button.click();
       return;
@@ -2655,6 +2735,12 @@ function bindControls() {
     if (event.button === 1) action('copy',false,true);
   });
   canvas.addEventListener('contextmenu', event => event.preventDefault());
+  document.addEventListener('wheel',event=>{
+    if (!chiselWheel.active) return;
+    event.preventDefault();
+    event.stopPropagation();
+    chiselWheel.scroll(event.deltaY,event.deltaMode);
+  },{capture:true,passive:false});
   canvas.addEventListener('wheel',event=>{
     if (!playing || menuOpen() || spectator || orbitHeading || !event.deltaY) return;
     event.preventDefault();
@@ -2668,12 +2754,13 @@ function bindControls() {
   signEditor.addEventListener('cancel', event => { event.preventDefault(); closeSign(); });
 
   bindTouchLook(canvas,{
-    enabled:()=>Boolean((touchMode||modeUi.death) && playing && !menuOpen()),
+    enabled:()=>Boolean((touchMode||modeUi.death) && playing && !menuOpen() && !chiselWheel.active),
     look:(dx,dy)=>look(dx,dy,.006),
     tap:touchMode?tapWorld:undefined,
   });
   if (touchMode) touchControls=bindTouchControls({element,stick,
-    enabled:()=>playing&&!menuOpen()&&teleportLoading.hidden&&!modeUi.death,
+    enabled:()=>playing&&!menuOpen()&&teleportLoading.hidden&&!modeUi.death&&!chiselWheel.active,
+    shapeWheel:{enabled:canChooseChiselShape,open:openChiselWheel},
     sendKey:(code,pressed,modifiers)=>document.dispatchEvent(new KeyboardEvent(pressed?'keydown':'keyup',
       {code,cancelable:true,...modifiers})),
     crouch() {
@@ -3133,7 +3220,8 @@ function startScene() {
       potionEffects,bowDraw:bowGauge?.hidden===false?(bowGauge.value/1000):0,
       terrainPreload:terrainPreload?.status(),
       terrainNetwork:terrainNetwork.status(),
-      flying, spectator, autoMovement, stance:movement.stance, body:movement.body, chiseling, chiselMaterial, chiselSize, perspective:cameraMode(),
+      flying, spectator, autoMovement, stance:movement.stance, body:movement.body, chiseling, chiselMaterial,
+      chiselShape,chiselSize,chiselRotation,perspective:cameraMode(),
       ponyType:movement.ponyType, fallSpeed:movement.fall, gliding:Boolean(movement.gliding), grounded:movement.grounded,
       jumpCharges:ponyUi.chargeCount(performance.now()), magicCooldown:ponyUi.cooldown(performance.now()),
       movementSync: {...positionMetrics,...movementSync.inspect(),queued:positionTrail.length,confirmed:movementSync.inspect().pos},

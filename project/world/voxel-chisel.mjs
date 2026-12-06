@@ -42,7 +42,7 @@ export function voxelBrush(index, size) {
       for (let x = low[0]; x < high[0]; x++) indices.push(voxelIndex(x, y, z));
     }
   }
-  return {indices, box:voxelBounds(low, high)};
+  return {indices, box:voxelBounds(low, high), ...(size === 2 && {quarter:true})};
 }
 
 export function voxelRemovalBrush(voxels, index, size) {
@@ -144,7 +144,24 @@ export function writeVoxel(voxels, index, material) {
   return writeVoxelBrush(voxels, voxelBrush(index, 1), material);
 }
 
-export function writeVoxelBrush(voxels, brush, material, layer = 0) {
+const voxelPieces = new WeakMap();
+
+// An edited piece keeps the eighths that still belong to it after precise cuts.
+export function voxelPieceAt(voxels, index) {
+  if (!voxels?.pieces?.length || !isIndex(index)) return null;
+  let pieces = voxelPieces.get(voxels);
+  if (!pieces) {
+    pieces = new Array(VOXEL_COUNT);
+    for (const [id,size,...indices] of voxels.pieces) {
+      const piece = {id,size,indices};
+      for (const sample of indices) pieces[sample] = piece;
+    }
+    voxelPieces.set(voxels,pieces);
+  }
+  return pieces[index] ?? null;
+}
+
+export function writeVoxelBrush(voxels, brush, material, layer = 0, form = null) {
   if (material !== null && !isChiselMaterial(material)) throw new RangeError('Invalid chisel edit');
   const input = voxels ? decodeVoxels(voxels) : null;
   if (voxels && !input) throw new RangeError('Invalid chisel volume');
@@ -163,14 +180,19 @@ export function writeVoxelBrush(voxels, brush, material, layer = 0) {
   // One quarter placement occupies eight samples. A precise cut separates that group.
   const changedGroups = new Set(brush.indices.map(index => voxelBrush(index, 2).indices[0]));
   const quarters = (voxels?.quarters ?? []).filter(index => !changedGroups.has(index));
-  if (material !== null && brush.indices.length === 8) quarters.push(brush.indices[0]);
+  if (material !== null && brush.quarter) quarters.push(brush.indices[0]);
   if (quarters.length) result.quarters = quarters.sort((a, b) => a - b);
-  if (layer || voxels?.layers) {
+  if (layer || voxels?.layers || form || voxels?.pieces) {
     const changed = new Set(brush.indices);
     const layers = (voxels?.layers ?? []).map(([priority, ...indices]) =>
       [priority, ...indices.filter(index => !changed.has(index))]).filter(group => group.length > 1);
     if (layer && material !== null) layers.push([layer, ...brush.indices]);
     if (layers.length) result.layers = layers;
+
+    const pieces = (voxels?.pieces ?? []).map(([id,size,...indices]) =>
+      [id,size,...indices.filter(index => !changed.has(index))]).filter(piece => piece.length > 2);
+    if (form && material !== null) pieces.push([form.id,form.size,...brush.indices]);
+    if (pieces.length) result.pieces = pieces;
   }
   return result;
 }

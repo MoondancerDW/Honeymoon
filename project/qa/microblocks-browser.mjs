@@ -289,7 +289,24 @@ try {
   assert.deepEqual(voxelBeside.indices,[203]);
   assert.ok(contact(units(firstOverlap),toUnits(voxelBeside.bounds),false));
   await page.locator('#touch-more').tap();
-  await page.locator('#touch-chisel-size').tap();
+  const wheel=page.locator('#chisel-wheel');
+  const trigger=await page.locator('#touch-chisel-size').boundingBox();
+  assert.ok(trigger);
+  const cdp=await phone.newCDPSession(page);
+  const x=trigger.x+trigger.width/2,y=trigger.y+trigger.height/2;
+  const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y,id:0}]});
+  await touch('touchStart',x,y);
+  await wheel.waitFor({state:'visible',timeout:8000});
+  const [dx,dy]=await wheel.locator('[data-chisel-form="cube-2"]').evaluate(node=>{
+    const chosen=node.getBoundingClientRect();
+    const rects=[...node.parentElement.querySelectorAll('[data-chisel-form]')].map(button=>button.getBoundingClientRect());
+    const center=key=>rects.reduce((sum,rect)=>sum+rect[key]+rect[key==='left'?'width':'height']/2,0)/rects.length;
+    return [chosen.left+chosen.width/2-center('left'),chosen.top+chosen.height/2-center('top')];
+  });
+  await touch('touchMove',x+dx,y+dy);
+  await touch('touchEnd');
+  await wheel.waitFor({state:'hidden',timeout:8000});
+  await page.waitForFunction(()=>honeymoon.stats().chiselShape==='cube-2'&&honeymoon.stats().chiselSize===2);
   const voxelOverlap=await placeVoxel([8.8125,65.6875,8.125],2,334);
   assert.deepEqual(voxelOverlap.indices,[262,263,270,271,326,327,334,335]);
   assert.ok(contact(units(firstOverlap),toUnits(voxelOverlap.bounds),true));
