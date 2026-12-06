@@ -573,6 +573,10 @@ export class Display {
     return perspectives[this.perspective];
   }
 
+  get showsTargetOverlay() {
+    return this.perspective!==2;
+  }
+
   perspectiveView() {
     return {mode:perspectives[this.perspective], distance:this.cameraDistance,
       position:this.camera.position.toArray()};
@@ -1693,7 +1697,7 @@ export class Display {
       this.dispatch(deadline, playing ? 2 : this.workers.length);
       this.lastBackgroundUpload = now;
     }
-    if (this.perspective === 2) {
+    if (!this.showsTargetOverlay) {
       selection = null;
       placement = null;
     }

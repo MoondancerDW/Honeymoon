@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import * as geometry from '../world/geometry.mjs';
 import {guidedMicroblock, microblockKey} from '../world/microblocks.mjs';
-import {voxelIndex, voxelMaterialAt} from '../world/voxel-chisel.mjs';
+import {voxelIndex, voxelLayers, voxelMaterialAt} from '../world/voxel-chisel.mjs';
 import {createHoneymoonServer} from './index.mjs';
 
 const originalKey = 'cover:750:0:original-panel';
@@ -118,7 +118,9 @@ test('individual RedPower edits preserve originals and ownership through retries
     hit: point(8.85, height.floor, 10.25)});
   assert.equal(installed.status, 200, JSON.stringify(installed.body));
   const revision = installed.body.worldRevision;
-  assert.deepEqual(installed.body.changes, [{...cell, cell: microblockKey, object: null, revision, parts: [floor, roof, bar]}]);
+  const [savedParts] = installed.body.changes;
+  assert.deepEqual(savedParts.parts.map(({slot,shape,material})=>({slot,shape,material})),[floor,roof,bar]);
+  assert.equal(savedParts.parts.find(part=>part.slot===next.part.slot).layer,revision);
 
   const fakeHit = await edit(userA, {...originalPart('copy_part', 'copy-hidden', revision), hit: point(8.5, height.roof, 10.5)});
   assert.deepEqual(fakeHit, {status: 403, body: {error: 'outside_reach'}});
@@ -127,18 +129,35 @@ test('individual RedPower edits preserve originals and ownership through retries
   const wholeRemove = await edit(userA, command('remove', 'remove-whole-mixed', cell, revision));
   assert.deepEqual(wholeRemove, {status: 409, body: {error: 'part_required'}});
   const overlap = await edit(userA, {...placeA, requestId: 'duplicate-roof-slot', expectedRevision: revision,
-    hit: point(8.85, height.floor, 10.25)});
-  assert.deepEqual(overlap, {status: 409, body: {error: 'incompatible_part'}});
+    part:{...roof,material:3}, hit: point(8.85, height.floor, 10.25)});
+  assert.equal(overlap.status, 200, JSON.stringify(overlap.body));
+  const [overlaid] = overlap.body.changes;
+  const last = overlaid.parts.at(-1);
+  assert.equal(last.slot, 29);
+  assert.equal(last.layer,overlaid.revision);
+  assert.deepEqual(last.bounds,savedParts.parts[1].bounds);
 
   app = await restart();
   const snapshot = await app.request('world', undefined, userA);
-  assert.deepEqual(snapshot.body.overrides.find(change => change.x === 8 && change.z === 10), installed.body.changes[0]);
-  const removeBar = command('remove_part', 'remove-others-bar', cell, revision, {
+  assert.deepEqual(snapshot.body.overrides.find(change => change.x === 8 && change.z === 10), overlaid);
+  const look = requestId => command('copy_part', requestId, cell, overlaid.revision, {
+    partSlot:last.slot, hit:point(8.5,2,10.5),
+  });
+  const picked = await edit(userA,look('copy-overlaid-plate'));
+  assert.equal(picked.status,200,JSON.stringify(picked.body));
+  assert.equal(picked.body.part.material,last.material);
+  assert.deepEqual(picked.body.pattern,[[0,0,0,8,1,8]]);
+  const hidden = await edit(userA,{...look('pick-hidden-plate'),partSlot:roof.slot});
+  assert.equal(hidden.body.error,'outside_reach');
+  const removedLayer = await edit(userA,{...look('remove-overlay'),type:'remove_part'});
+  assert.equal(removedLayer.status,200,JSON.stringify(removedLayer.body));
+  assert.deepEqual(removedLayer.body.changes[0].parts,savedParts.parts);
+  const removeBar = command('remove_part', 'remove-others-bar', cell, removedLayer.body.worldRevision, {
     partSlot: bar.slot, hit: point(8.5, 1.61, 10.375),
   });
   const removed = await edit(userA, removeBar);
   assert.equal(removed.status, 200, JSON.stringify(removed.body));
-  assert.deepEqual(removed.body.changes[0].parts, [floor, roof]);
+  assert.deepEqual(removed.body.changes[0].parts, savedParts.parts.slice(0,2));
   assert.deepEqual(await edit(userA, originalPart('remove_part', 'remove-source-again', removed.body.worldRevision)), {
     status: 403, body: {error: 'part_not_owned'},
   });
@@ -272,17 +291,25 @@ test('puts exact copies and chisel materials in one imported cell and preserves 
   const hit = point(8.4375,1.375,10.4375);
   const voxel = voxelIndex(3,3,3);
   const chisel = command('place_voxel','guided-place-glass',at,stacked.body.worldRevision,
-    {material:'legacy:20:0', against:{...at,partSlot:30}, voxel, hit});
+    {material:'legacy:20:0', against:{...at,partSlot:30}, voxel, hit, size:2});
   const mixed = await edit(userB,chisel);
   assert.equal(mixed.status,200,JSON.stringify(mixed.body));
   assert.equal(voxelMaterialAt(mixed.body.changes[0].voxels,voxel),'legacy:20:0');
+  const overlappingVoxel = voxelIndex(3,2,3);
+  assert.equal(voxelMaterialAt(mixed.body.changes[0].voxels,overlappingVoxel),'legacy:20:0');
+  assert.equal(voxelLayers(mixed.body.changes[0].voxels)[overlappingVoxel],mixed.body.worldRevision);
   assert.equal(mixed.body.changes[0].parts.length,3);
 
   app = await restart(fixture('guided-parts-reimported'));
   const {body:world} = await app.request('world',undefined,userA);
   const saved = world.overrides.find(change => change.x === at.x && change.y === at.y && change.z === at.z);
   assert.deepEqual(saved,mixed.body.changes[0]);
-  const removeGlass = command('remove_voxel','guided-remove-glass',at,saved.revision,{voxel, hit:{...hit,y:1.5}});
+  const copyGlass = command('copy_voxel','copy-glass-in-panel',at,saved.revision,{voxel,hit:{...hit,y:1.5}});
+  const copiedGlass = await edit(userA,copyGlass);
+  assert.equal(copiedGlass.status,200,JSON.stringify(copiedGlass.body));
+  assert.equal(copiedGlass.body.material,'legacy:20:0');
+  assert.equal(copiedGlass.body.size,2);
+  const removeGlass = command('remove_voxel','guided-remove-glass',at,saved.revision,{voxel, hit:{...hit,y:1.5},size:2});
   const removed = await edit(userA,removeGlass);
   assert.equal(removed.status,200,JSON.stringify(removed.body));
   assert.equal(removed.body.changes[0].voxels,undefined);

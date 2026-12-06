@@ -2,7 +2,8 @@ import {CREATIVE_INVISIBLE_FRAME_KEY,microblockDamageFromPart} from './creative-
 import {FAKE_WATER} from './fluid-state.mjs';
 import {voxelAtHit,voxelCoordinate,voxelIndex,voxelMaterialAt} from './voxel-chisel.mjs';
 
-const blockAsItem=new Map([[26,355],[55,331],[63,323],[64,324],[68,323],[71,330],[93,356],[94,356]]);
+const blockAsItem=new Map([[26,355],[55,331],[63,323],[64,324],[68,323],[71,330],[92,354],
+  [93,356],[94,356],[117,379],[118,380],[140,390]]);
 const code=(id,variant)=>Number.isInteger(id) && id>0 && Number.isInteger(variant) && variant>=0 ? `${id}:${variant}` : null;
 const microblockCode=part=>code(750,microblockDamageFromPart(part));
 

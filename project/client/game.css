@@ -189,6 +189,20 @@ button:disabled { cursor: wait; opacity: .45; }
 .mode-row { padding-bottom: .55rem; border-bottom: 1px solid var(--line); margin-bottom: .55rem; }
 #craft-list button { display: grid; gap: .17rem; text-align: start; min-height: 44px; }
 #craft-list small { opacity: .8; }
+#craft-grid:not([hidden]) { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #819daf; }
+.craft-grid-recipe { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-bottom: .6rem; }
+.craft-grid-inputs, .craft-grid-inventory { display: grid; gap: 2px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+.craft-grid-inputs { width: min(41%, 8.6rem); }
+.craft-grid-inputs[data-size="2"] { grid-template-columns: repeat(2,minmax(0,1fr)); width: min(32%, 5.7rem); }
+.craft-grid-inventory { grid-template-columns: repeat(9,minmax(0,1fr)); }
+#craft-grid .inventory-slot { width: 100%; aspect-ratio: 1; min-width: 0; min-height: 0; }
+#craft-grid .inventory-slot:disabled { opacity: .65; }
+#craft-grid .inventory-slot[aria-pressed="true"] { outline: 2px solid #294f65; outline-offset: -2px; }
+#craft-grid-result.inventory-slot { width: min(14%,2.8rem); }
+.craft-grid-arrow { font-size: 1.25rem; }
+.craft-grid-output-label { flex: 1; min-width: 5ch; overflow-wrap: anywhere; }
+.craft-grid-help { margin: .55rem 0 0; font-size: .88rem; }
+#craft-grid-clear { padding: .3rem .6rem; color: #223848; background: #e6f1f8; border: 1px solid #6d899c; }
 @media (orientation: portrait) {
   .touch .touch-quick { top: calc(max(.5rem,env(safe-area-inset-top)) + 2.75rem); }
   .touch #touch-more-panel:not([hidden]), .touch.playing .target-tag { top: calc(max(.5rem,env(safe-area-inset-top)) + 5.75rem); }

@@ -20,13 +20,14 @@ const rotatedPatterns = new WeakMap();
 export function isMicroPart(part) {
   if (!Number.isInteger(part?.slot) || !Number.isInteger(part.shape) || !isCoverMaterial(part.material)) return false;
   const free = part.slot >= FIRST_FREE_PART_SLOT && part.slot < PART_SLOT_LIMIT;
-  const type = partType(free ? part.sourceSlot : part.slot);
-  return Boolean(type && part.shape >= 0 && part.shape < type.shapes && (free ?
-    Number.isInteger(part.sourceSlot) && isPartPattern(part.bounds) : part.bounds === undefined));
+  const source = part.bounds === undefined ? part.slot : part.sourceSlot;
+  const type = partType(source);
+  return Boolean(Number.isInteger(source) && type && part.shape >= 0 && part.shape < type.shapes &&
+    (part.bounds === undefined ? !free : (free || source === part.slot) && isPartPattern(part.bounds)));
 }
 
-export const publicMicroPart = ({slot, shape, material, sourceSlot, bounds}) =>
-  ({slot, shape, material, ...(bounds && {sourceSlot, bounds})});
+export const publicMicroPart = ({slot, shape, material, sourceSlot, bounds, layer}) =>
+  ({slot, shape, material, ...(bounds && {sourceSlot, bounds}), ...(layer > 0 && {layer})});
 
 export function isPartPattern(bounds) {
   return Array.isArray(bounds) && bounds.length > 0 && bounds.length <= 8 && bounds.every(box =>
@@ -39,8 +40,8 @@ export function isMicroblockCell(cell) {
   return Array.isArray(cell?.parts) && (key === microblockKey || key.startsWith('cover:750:0:'));
 }
 
-// All RedPower cover bounds lie on the eighth grid. Compare occupancy by
-// logical slot so a new part cannot trim or hide existing geometry.
+// Check the eighth-grid footprint of legacy parts that can change shape when
+// a neighbour is removed. New placements keep their own fixed bounds.
 function footprint(boxes) {
   if (footprints.has(boxes)) return footprints.get(boxes);
   const result = new Map();
@@ -58,9 +59,12 @@ function footprint(boxes) {
   return result;
 }
 
-function standaloneFootprint({slot, shape}) {
+function standaloneBounds({slot, shape}) {
   const id = slot * 16 + shape;
-  if (!standalone.has(id)) standalone.set(id, footprint(coverBoxes([{slot, shape, material: 0}])).get(slot));
+  if (!standalone.has(id)) {
+    const boxes = coverBoxes([{slot, shape, material: 0}]);
+    standalone.set(id, boxes.map(box => [...minima, ...maxima].map(axis => box[axis] * 8)));
+  }
   return standalone.get(id);
 }
 
@@ -68,39 +72,50 @@ function matchesFootprint(actual, expected) {
   return actual !== undefined && expected !== undefined && actual.every((row, i) => row === expected[i]);
 }
 
-export function partBoxesOverlapVoxels(boxes, voxels) {
-  const samples = decodeVoxels(voxels);
-  if (!samples) return false;
-  for (const box of boxes) {
-    for (let y = box.y0 * 8; y < box.y1 * 8; y++) {
-      for (let z = box.z0 * 8; z < box.z1 * 8; z++) {
-        for (let x = box.x0 * 8; x < box.x1 * 8; x++) {
-          if (samples[voxelIndex(x, y, z)]) return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
 export function partBoxesOverlapBox(boxes, candidate) {
   return boxes.some(box => axes.every(axis => box[axis + '0'] < candidate[axis + '1'] &&
     box[axis + '1'] > candidate[axis + '0']));
 }
 
-export function microblockAddition(parts, part, voxels) {
+// Map recovery only restores original geometry where it leaves the current
+// construction intact. Normal player placement can intentionally overlay it.
+export function microblockRestoration(parts, part, voxels) {
   if (!isMicroPart(part) || parts.some(existing => existing.slot === part.slot)) return null;
-  const clean = publicMicroPart(part);
-  const current = footprint(coverBoxes(parts));
-  const candidate = clean.bounds ? footprint(coverBoxes([clean])).get(clean.slot) : standaloneFootprint(clean);
-  if (!candidate || [...current.values()].some(rows => rows.some((row, index) => row & candidate[index]))) return null;
-  const next = [...parts, clean].sort((a, b) => a.slot - b.slot);
-  const boxes = coverBoxes(next);
-  if (voxels && partBoxesOverlapVoxels(boxes, voxels)) return null;
-  const combined = footprint(boxes);
-  if (!matchesFootprint(combined.get(part.slot), candidate)) return null;
-  for (const [slot, rows] of current) if (!matchesFootprint(combined.get(slot), rows)) return null;
-  return {parts: next, boxes};
+  const previous = coverBoxes(parts);
+  const candidate = coverBoxes([part]);
+  if (candidate.some(box => partBoxesOverlapBox(previous, box))) return null;
+  const next = [...parts, part];
+  const combined = footprint(coverBoxes(next));
+  for (const [slot, rows] of footprint([...previous, ...candidate])) {
+    if (!matchesFootprint(combined.get(slot), rows)) return null;
+  }
+  const samples = decodeVoxels(voxels);
+  if (samples && candidate.some(box => {
+    for (let y = box.y0 * 8; y < box.y1 * 8; y++) {
+      for (let z = box.z0 * 8; z < box.z1 * 8; z++) {
+        for (let x = box.x0 * 8; x < box.x1 * 8; x++) if (samples[voxelIndex(x, y, z)]) return true;
+      }
+    }
+    return false;
+  })) return null;
+  return next;
+}
+
+function nextPartSlot(used) {
+  let slot = FIRST_FREE_PART_SLOT;
+  while (used.has(slot)) slot++;
+  return slot < PART_SLOT_LIMIT ? slot : null;
+}
+
+export function microblockAddition(parts, part) {
+  if (!isMicroPart(part)) return null;
+  const used = new Set(parts.map(part => part.slot));
+  const slot = used.has(part.slot) ? nextPartSlot(used) : part.slot;
+  if (slot === null) return null;
+  const placed = {...publicMicroPart(part), slot, sourceSlot: part.sourceSlot ?? part.slot,
+    bounds: part.bounds ?? standaloneBounds(part)};
+  const next = [...parts, placed].sort((a, b) => a.slot - b.slot);
+  return {parts: next, boxes: coverBoxes(next), placed};
 }
 
 export function microblockRemoval(parts, slot, {mayReshape = () => false} = {}) {
@@ -137,14 +152,12 @@ function availableParts(parts, held) {
     return cached.parts;
   }
 
-  const occupiedSlots = new Set(parts.map(part => part.slot));
   const available = [];
   for (let slot = type.first; slot < type.end; slot++) {
-    if (occupiedSlots.has(slot)) continue;
     const part = {slot, shape: held.shape, material: held.material};
     const addition = microblockAddition(parts, part);
     if (!addition) continue;
-    available.push({part, boxes: addition.boxes.filter(box => box.partSlot === slot)});
+    available.push({part, boxes: addition.boxes.filter(box => box.partSlot === addition.placed.slot)});
   }
   // Keep only recently aimed compositions, including repeated use of empty cells.
   if (placementOptions.size >= placementCacheCapacity) placementOptions.delete(placementOptions.keys().next().value);
@@ -257,12 +270,10 @@ function guidedPlacement(world, selection, held, rotation) {
     const cell = world.cellAt(x, y, z);
     if (keyOf(cell) !== 'air' && !cell?.voxels && !isMicroblockCell(cell)) continue;
     const parts = cell?.parts ?? empty;
-    const used = new Set(parts.map(part => part.slot));
-    let slot = FIRST_FREE_PART_SLOT;
-    while (used.has(slot)) slot++;
+    const slot = nextPartSlot(new Set(parts.map(part => part.slot)));
+    if (slot === null) continue;
     proposal.part.slot = slot;
-    const addition = microblockAddition(parts, proposal.part, cell?.voxels);
-    const boxes = addition?.boxes.filter(box => box.partSlot === slot);
+    const boxes = coverBoxes([proposal.part]);
     if (boxes?.length) {
       possibilities.push({...proposal, boxes});
       if (rotation === 0) break;
@@ -289,7 +300,7 @@ export function microblockPlacement(world, selection, held, {rotation = 0, adjac
         z < bounds.minZ || z > bounds.maxZ)) continue;
     if (world.hasChunk && !world.hasChunk(x, z)) continue;
     const cell = world.cellAt(x, y, z);
-    if (keyOf(cell) !== 'air' && !isMicroblockCell(cell)) continue;
+    if (keyOf(cell) !== 'air' && !cell?.voxels && !isMicroblockCell(cell)) continue;
     const same = x === anchor[0] && y === anchor[1] && z === anchor[2];
     const local = point.map((value, i) => value - [x, y, z][i]);
     const parts = cell?.parts ?? empty;

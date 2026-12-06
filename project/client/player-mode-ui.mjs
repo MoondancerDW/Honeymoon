@@ -1,5 +1,6 @@
 import {basicRecipes} from '../world/survival-tools.mjs';
 import {craftingTableRecipe,workbenchRecipes} from '../world/workbench-recipes.mjs';
+import {createWorkbenchGrid} from './workbench-grid.mjs';
 
 const labels={game:'Игровой',creative:'Креатив',spectator:'Наблюдатель'};
 const handRecipes=[...basicRecipes,craftingTableRecipe];
@@ -16,7 +17,7 @@ function selectMode(value,inherit=false) {
   return select;
 }
 
-export function createPlayerModeUi({element,fetchModes,changeMode,craft,revive,changed,pause,resume,notice,receiveSpectator}) {
+export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventory,entryFor,drawItem,revive,changed,pause,resume,notice,receiveSpectator}) {
   const health=element('health'), death=element('death-screen'), deathTitle=element('death-title'), reviveButton=element('revive');
   const admin=element('mode-menu'), administrator=element('mode-toggle'), list=element('mode-players');
   const selfMode=element('self-mode-toggle');
@@ -25,6 +26,12 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,revive,c
   let cells=[];
   let state, deathTime, retry, selfUid, pending=false;
   let craftContext;
+  const workbenchGrid=createWorkbenchGrid(element('craft-grid'),{inventory,entryFor,draw:drawItem,
+    craft:grid=>submitCraft(undefined,craftContext,grid)});
+  const craftErrors={missing_ingredients:'В инвентаре не хватает материалов',inventory_full:'В инвентаре нет места',
+    workbench_required:'Подойдите к верстаку и откройте его снова',workbench_too_far:'Верстак слишком далеко',
+    stale_cell:'Верстак изменился. Откройте его снова',stale_inventory_item:'Инвентарь изменился. Разложите предметы снова',
+    invalid_craft_grid:'Из этих предметов в таком порядке ничего не получается'};
   function update(next) {
     if (!next) return;
     state=next;
@@ -116,6 +123,7 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,revive,c
   craftMenu.addEventListener('close',()=>{
     const workbench=craftContext?.station;
     craftContext=undefined;
+    workbenchGrid.show(false);
     if (workbench) resume?.();
   });
   craftToggle.addEventListener('click',()=>openCraft());
@@ -126,6 +134,7 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,revive,c
     const recipes=station ? [...handRecipes,...workbenchRecipes] : handRecipes;
     element('craft-title').textContent=station ? 'Верстак' : 'Изготовить';
     element('craft-list').replaceChildren(...recipes.map(recipe=>craftButton(recipe,context)));
+    workbenchGrid.show(true,station?3:2);
     pause();
     craftError.textContent='';
     craftMenu.showModal();
@@ -139,21 +148,28 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,revive,c
     details.textContent=recipe.ingredients.map(value=>`${value.name} ×${value.count}`).join(' · ');
     button.append(name,details);
     button.addEventListener('click',async()=>{
-      if (context.pending) return;
-      context.pending=button.disabled=true;
-      craftError.textContent='';
-      try {
-        const result=await craft(recipe.id,context.station);
-        if (craftContext!==context || !craftMenu.open) return;
-        const errors={missing_ingredients:'В инвентаре не хватает материалов',inventory_full:'В инвентаре нет места',
-          workbench_required:'Подойдите к верстаку и откройте его снова',workbench_too_far:'Верстак слишком далеко',
-          stale_cell:'Верстак изменился. Откройте его снова'};
-        craftError.textContent=result.ok ? 'Готово' : errors[result.body?.error]??'Не удалось изготовить';
-      } catch {
-        if (craftContext===context && craftMenu.open) craftError.textContent='Связь с сервером прервана';
-      } finally {context.pending=button.disabled=false;}
+      button.disabled=true;
+      try {await submitCraft(recipe.id,context);}
+      finally {button.disabled=false;}
     });
     return button;
+  }
+  async function submitCraft(recipe,context,grid) {
+    if (!context || context.pending) return;
+    context.pending=true;
+    workbenchGrid.setBusy(true);
+    craftError.textContent='';
+    try {
+      const result=await craft(recipe,context.station,grid);
+      if (craftContext!==context || !craftMenu.open) return;
+      if (result.ok && grid) workbenchGrid.setGrid(result.body.grid);
+      craftError.textContent=result.ok ? 'Готово' : craftErrors[result.body?.error]??'Не удалось изготовить';
+    } catch {
+      if (craftContext===context && craftMenu.open) craftError.textContent='Связь с сервером прервана';
+    } finally {
+      context.pending=false;
+      if (craftContext===context) workbenchGrid.setBusy(false);
+    }
   }
   reviveButton.addEventListener('click',async()=>{
     if (!state?.death||reviveButton.disabled) return;
@@ -163,6 +179,7 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,revive,c
     finally {reviveButton.disabled=false;}
   });
   return {update,setSelf(uid){selfUid=uid;},
+    refreshCraftInventory:workbenchGrid.refresh,
     openWorkbench({x,y,z,hit,revision,expectedRevision}) {
       return openCraft({x,y,z,hit,expectedRevision:expectedRevision??revision??0});
     },

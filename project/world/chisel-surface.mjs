@@ -39,8 +39,8 @@ export function chiselVoxelAtHit(cell, hit, face, voxels, sourceKey) {
   return voxelAtHit(cell, materialFace(cell, hit, face, !voxels), face, true, voxels);
 }
 
-export function chiselPlacementAtHit(cell, hit, face, voxels, partSlot) {
-  return voxelPlacementAtHit(cell, materialFace(cell, hit, face, !voxels && partSlot === undefined), face, voxels);
+export function chiselPlacementAtHit(cell, hit, face, voxels, partSlot, picked) {
+  return voxelPlacementAtHit(cell, materialFace(cell, hit, face, !voxels && partSlot === undefined), face, voxels, picked);
 }
 
 export function chiselSourceVolume(sourceKey, boxes) {

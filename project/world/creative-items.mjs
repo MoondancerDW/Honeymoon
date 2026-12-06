@@ -9,7 +9,14 @@ export const signItemKey = 'creative:323:0';
 export const signPlacementCell = 'legacy:63:0';
 
 export const itemPlacementCells = new Map([
+  ['creative:324:0','legacy:64:0'],
+  ['creative:330:0','legacy:71:0'],
+  ['creative:331:0','legacy:55:0'],
   ['creative:354:0','legacy:92:0'],
+  ['creative:355:0','legacy:26:0'],
+  ['creative:356:0','legacy:93:0'],
+  ['creative:379:0','legacy:117:0'],
+  ['creative:380:0','legacy:118:0'],
   ['creative:390:0','legacy:140:0'],
   ...Array.from({length:5},(_,damage)=>[`creative:397:${damage}`,'legacy:144:1']),
 ]);

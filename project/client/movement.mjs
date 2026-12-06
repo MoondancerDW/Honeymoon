@@ -5,7 +5,7 @@ import {CRAWL_SPEED, FLIGHT_SPEED, FLIGHT_SPRINT_SPEED, FREE_FALL_START_SPEED, G
   MINECRAFT_JUMP_HEIGHT,
   HIGH_FLIGHT_SPRINT_SPEED, PLAYER, POSITION_STEP_LIMIT, POSITION_VERTICAL_STEP_LIMIT, WALK_SPEED, WORLD_GRAVITY,
   isPlayerStance, playerBody} from '../world/player-body.mjs';
-import {intersectSelection} from '../world/selection.mjs';
+import {intersectSelection,nearerSelection,voxelOnSelection} from '../world/selection.mjs';
 import {withLoggedFluid} from '../world/logged-fluid.mjs';
 import {isRideableMinecart, minecartHit} from '../world/minecarts.mjs';
 import {isRideableBoat,boatHit} from '../world/boats.mjs';
@@ -514,7 +514,7 @@ export function pick(world, origin, direction, chiseling = false, solidOnly = fa
   const max = origin.map((value, axis) => Math.floor(Math.max(value, value + direction[axis] * 6)));
   let best = null;
   let selectedBoxes;
-  let bestSolid;
+  let bestBox;
   for (let y = min[1] - 1; y <= max[1]; y++) {
     for (let z = min[2] - 1; z <= max[2] + 1; z++) {
       for (let x = min[0] - 1; x <= max[0] + 1; x++) {
@@ -528,12 +528,10 @@ export function pick(world, origin, direction, chiseling = false, solidOnly = fa
           if (solidOnly && box.solid === false) continue;
           const result = intersectSelection(origin, direction, box, x, y, z, 6, Boolean(box.loggedFluid) || chiseling && box.solid === false);
           if (!result) continue;
-          const solid = box.solid !== false;
-          const preferSolid = chiseling && solid && !bestSolid && Math.abs(result.length - (best?.length ?? -1)) < 1e-7;
-          if (best && result.length >= best.length && !preferSolid) continue;
+          if (!nearerSelection(result,box,best,bestBox,chiseling)) continue;
           const hit = origin.map((value, axis) => value + direction[axis] * result.length);
           best = {x, y, z, cell, length: result.length, offset: result.offset, hit: {x: hit[0], y: hit[1], z: hit[2]}};
-          bestSolid = solid;
+          bestBox = box;
           if (box.loggedFluid) {
             best.liquid = box.loggedFluid;
             best.boxes = [box];
@@ -554,7 +552,8 @@ export function pick(world, origin, direction, chiseling = false, solidOnly = fa
     const state = best.cell.voxels;
     const key = typeof best.cell === 'string' ? best.cell : best.cell.key;
     if (state || isChiselMaterial(key)) {
-      const index = chiselVoxelAtHit(best, best.hit, best.offset, state, key);
+      const index = voxelOnSelection(best,best.hit,best.offset,bestBox) ??
+        chiselVoxelAtHit(best,best.hit,best.offset,state,key);
       const material = chiselMaterialKey(state ? voxelMaterialAt(state, index) : key);
       if (index != null && material) {
         best.voxel = index;

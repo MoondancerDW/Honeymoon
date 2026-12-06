@@ -1,3 +1,11 @@
+import {createWorkbenchMatcher} from './crafting-catalog.mjs';
+import {modWorkbenchData} from './mod-workbench-data.mjs';
+import {vanillaWorkbenchData} from './vanilla-workbench-data.mjs';
+import {matchVanillaWorkbenchSpecial,vanillaWorkbenchRemainder} from './vanilla-workbench-special.mjs';
+
+export const matchWorkbench=createWorkbenchMatcher({vanilla:vanillaWorkbenchData,mods:modWorkbenchData,
+  special:matchVanillaWorkbenchSpecial,remainder:vanillaWorkbenchRemainder});
+
 const block=(block,count,name,meta)=>({block,count,name,...(meta!==undefined&&{meta})});
 const item=(id,count,name,damage=0)=>({key:`creative:${id}:${damage}`,count,name});
 const recipe=(id,title,ingredients,output,count=1,returns=[])=>({id,title,ingredients,output,count,returns,station:'workbench'});

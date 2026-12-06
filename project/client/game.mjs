@@ -29,7 +29,7 @@ import {seatFor, SEATED_EYE, SEATED_HEIGHT} from '../world/seats.mjs';
 import {extractedModel, isJammyConnectableSeat, placementModelObject} from '../world/extracted-models.mjs';
 import {jammyBenchState} from '../world/jammy-benches.mjs';
 import {CRAWL_SPEED,FLIGHT_VERTICAL_MULTIPLIER,HIGH_FLIGHT_Y,WORLD_GRAVITY,playerBody} from '../world/player-body.mjs';
-import {guidedMicroblockHitKey,isMicroblockCell,microblockPlacement,partBoxesOverlapBox,publicMicroPart} from '../world/microblocks.mjs';
+import {guidedMicroblockHitKey,isMicroblockCell,microblockPlacement,publicMicroPart} from '../world/microblocks.mjs';
 import {minecartSeat} from '../world/minecarts.mjs';
 import {boatSeat} from '../world/boats.mjs';
 import {canLogLiquid, liquidKind} from '../world/logged-fluid.mjs';
@@ -44,7 +44,7 @@ import {containerSpec} from '../world/containers.mjs';
 import {consumableProfile,hasEffect,movementEffect} from '../world/held-consumables.mjs';
 import {classifyTool} from '../world/survival-tools.mjs';
 import {createItemFlights} from './item-flight.mjs';
-import {chiselMaterialShape, coverBoxes, signFor} from '../world/geometry.mjs';
+import {chiselMaterialShape, signFor} from '../world/geometry.mjs';
 import {creativeMicroblock,signItemKey,signPlacementCell} from '../world/creative-items.mjs';
 import {isChiselMaterial, voxelBrush, voxelKey, voxelMaterialAt, voxelRemovalBrush, VOXEL_MATERIAL_LIMIT} from '../world/voxel-chisel.mjs';
 import {chiselMaterialKey, chiselPlacementAtHit, chiselVoxelAtHit} from '../world/chisel-surface.mjs';
@@ -52,6 +52,7 @@ import {createMovementSync} from './movement-sync.mjs';
 import {supportsFarTerrain} from './far-terrain.mjs';
 import {bindTouchControls,bindTouchLook} from './touch-controls.mjs';
 import {createPlayerModeUi} from './player-mode-ui.mjs';
+import {handsawBaseKey} from '../world/redpower-workbench.mjs';
 import {createConnectionStatus} from './connection-status.mjs';
 import {connectionFailure,createConnectionReport} from './connection-report.mjs';
 import {createPlayerDiagnostics} from './player-diagnostics.mjs';
@@ -87,6 +88,7 @@ const touchRotate = element('touch-rotate');
 const chiselHint = element('chisel-hint');
 const touchChisel = element('touch-chisel');
 const touchChiselSize = element('touch-chisel-size');
+const touchCopy = element('touch-copy');
 const signEditor = element('sign-editor');
 const signFields = [...element('sign-form').querySelectorAll('input')];
 const signStatus = element('sign-status');
@@ -261,12 +263,13 @@ const npcUi=createNpcUi({command:npcCommand,onTeleport:receiveNpcTeleport,
   preview:(canvas,appearance)=>view.npcs?.preview(canvas,appearance,performance.now()),
   clearPreview:canvas=>view.npcs?.clearPreview(canvas),pause,resume,notice});
 const modeUi=createPlayerModeUi({element,notice,pause,resume,changed:updateGameMode,revive:revivePlayer,receiveSpectator:applySpectatorState,
+  inventory:()=>inventory,entryFor:entryForInventoryStack,drawItem:drawCreativeIcon,
   fetchModes:()=>json('/api/modes',{signal:AbortSignal.timeout(5000)}),
   changeMode:fields=>post('modes',fields,AbortSignal.timeout(5000)),
-  async craft(recipe,station) {
+  async craft(recipe,station,grid) {
     if (station && !await flushPosition()) return {ok:false,body:{error:'workbench_too_far'}};
-    const result=await post('craft',{recipe,...(station&&{station})},AbortSignal.timeout(5000));
-    if (result.ok) applyInventory(result.body.inventory);
+    const result=await post('craft',{recipe,station,grid},AbortSignal.timeout(5000));
+    if (result.body?.inventory) applyInventory(result.body.inventory);
     return result;
   }});
 const adminUi=createAdminUi({element,load:()=>getNpc('/api/admin/access'),loadUids:()=>getNpc('/api/admin/uids'),
@@ -345,7 +348,7 @@ function updateGameMode(next) {
   creativeToggle.disabled=spectator||!creativeAvailable||!modeUi.creative;
   creativeToggle.hidden=modeUi.active&&!modeUi.creative;
   element('touch-catalog').hidden=modeUi.active&&!modeUi.creative;
-  element('touch-copy').hidden=modeUi.active&&!modeUi.creative;
+  touchCopy.hidden=modeUi.active&&!modeUi.creative;
   element('touch-spectator').hidden=!next.admin;
   inventoryToggle.disabled=spectator&&!next.admin;
   setWorldAdmin(next.admin);
@@ -396,7 +399,8 @@ function npcItemEntry(stack) {
 }
 
 function entryForInventoryStack(stack) {
-  return inventoryItemEntry(stack,creativeEntries.get(stack?.key),labelFor);
+  const known=creativeEntries.get(stack?.key)??creativeEntries.get(handsawBaseKey(stack?.key));
+  return inventoryItemEntry(stack,known,labelFor);
 }
 
 async function loadCreative() {
@@ -494,6 +498,7 @@ function applyInventory(value) {
   if (!value || !Array.isArray(value.slots)) return;
   if (value.offhand && profile.confirmed && !hasOffhand()) value = {...value,offhand:null};
   inventory = value;
+  modeUi.refreshCraftInventory();
   offhandProp = offhandAppearance(value.offhand);
   creative.setInventory(value);
   const stack = value.slots[value.selected];
@@ -961,7 +966,7 @@ function cameraMode() {
 }
 
 function updateCameraHint() {
-  element('aim').style.display = spectator || orbitHeading || view.perspective === 2 ? 'none' : '';
+  element('aim').style.display = spectator || orbitHeading || !view.showsTargetOverlay ? 'none' : '';
   element('orbit-status').hidden = !orbitHeading;
 }
 
@@ -1641,7 +1646,8 @@ function updatePlacement(target) {
 
 function previewVoxel(target) {
   const next = chiselPlacementAtHit(target, target.hit, target.offset,
-    target.partSlot === undefined ? target.cell.voxels : undefined, target.partSlot);
+    target.partSlot === undefined ? target.cell.voxels : undefined, target.partSlot,
+    target.cell.voxels ? target.voxel : undefined);
   if (!next) return null;
   const {x,y,z,voxel} = next;
   const {minX,maxX,minY,maxY,minZ,maxZ} = world.manifest.bounds;
@@ -1650,8 +1656,8 @@ function previewVoxel(target) {
   const {box, indices} = voxelBrush(voxel, chiselSize);
   let unavailable = null;
   if (old?.fluid) unavailable = 'drain_liquid_first';
-  else if (old && (!old.voxels && !isMicroblockCell(old) || indices.some(index => voxelMaterialAt(old.voxels, index)) ||
-      old.parts && partBoxesOverlapBox(coverBoxes(old.parts), box))) unavailable = 'occupied';
+  else if (old && (!old.voxels && !isMicroblockCell(old) ||
+      indices.some(index => voxelMaterialAt(old.voxels, index)))) unavailable = 'occupied';
   else if (old?.voxels?.materials.length >= VOXEL_MATERIAL_LIMIT && !old.voxels.materials.includes(chiselMaterial)) {
     unavailable = 'voxel_material_limit';
   }
@@ -1702,7 +1708,9 @@ function toggleChisel() {
 
 function updateChiselHint() {
   const size=`1/${8 / chiselSize}`;
-  chiselHint.textContent = `Резец ${size} · Shift+K — сменить размер · ЛКМ — убрать · ПКМ — добавить · O/СКМ — взять материал`;
+  chiselHint.textContent = `Резец ${size} · Shift+K — сменить размер · ЛКМ — убрать · ПКМ — добавить · O/СКМ — взять кусок`;
+  touchCopy.title = chiseling ? 'Взять кусок' : 'Копировать';
+  touchCopy.setAttribute('aria-label', touchCopy.title);
   touchChiselSize.textContent = `Размер резца · ${size}`;
   touchChiselSize.disabled = !chiseling;
 }
@@ -1727,13 +1735,14 @@ function updateSelection(force = false) {
   }
   const {x,y,z} = position;
   const {yaw,pitch} = heading;
-  const stamp = [x,y,z,yaw,pitch,selectionRevision,metrics.chunksLoaded,chiseling,chiselSize,seat,movement.stance];
+  const origin = view.sightOrigin(position,seat ? SEATED_EYE : EYE);
+  const stamp = [x,y,z,yaw,pitch,...origin,view.perspective,selectionRevision,metrics.chunksLoaded,chiseling,chiselSize,seat,
+    movement.stance];
   const changed = force || !selectionInputs || stamp.some((value, index) => value !== selectionInputs[index]);
   const vehicleChanged=changed || world.minecarts.size || world.boats.size || seatTarget;
   if (!vehicleChanged && !view.npcs && !modeUi.active && !world.droppedItems.size && !dropTarget) return;
   selectionInputs = stamp;
   const cp = Math.cos(pitch);
-  const origin = view.sightOrigin(position,seat ? SEATED_EYE : EYE);
   const direction = [-Math.sin(yaw) * cp,Math.sin(pitch),-Math.cos(yaw) * cp];
   if (changed) {
     selection = pick(world, origin, direction, chiseling);
@@ -1947,6 +1956,10 @@ async function action(type, sneaking = false, tapTool = false) {
     type = 'place_liquid';
   } else if (type === 'remove' && target.part && !isMicroblockCell(target.cell) && !target.cell?.voxels) {
     type = 'remove';
+  } else if (target.part && type === 'copy') {
+    type = 'copy_part';
+  } else if (type === 'copy' && target.cell?.voxels) {
+    type = 'copy_voxel';
   } else if (chiseling && target.part && type === 'remove') {
     type = 'remove_part';
   } else if (chiseling && type !== 'interact') {
@@ -1957,9 +1970,8 @@ async function action(type, sneaking = false, tapTool = false) {
     if (type === 'place' && !chiselMaterial) { notice('Сначала скопируйте материал клавишей O или СКМ'); return; }
     type += '_voxel';
   } else {
-    if (target.part && type === 'copy') type = 'copy_part';
     if (type === 'remove' && (target.part || target.cell?.voxels)) {
-      type = clipboard || heldPart ? (target.part ? 'remove_part' : 'remove_voxel') : 'remove_microblocks';
+      type = target.part ? 'remove_part' : 'remove_voxel';
     }
     if (heldPart && type === 'place') type = 'place_part';
   }
@@ -2054,8 +2066,12 @@ async function action(type, sneaking = false, tapTool = false) {
     }
     if (type === 'copy_voxel' && selectedVersion === heldVersion) {
       chiselMaterial = result.body.material;
+      if (!chiseling) {
+        chiselSize = result.body.size === 2 ? 2 : 1;
+        toggleChisel();
+      }
       placementKey = '';
-      notice('Материал резца · ' + labelFor(chiselMaterial));
+      notice('Кусок · ' + labelFor(chiselMaterial));
     }
     if ((type === 'copy' || type === 'copy_part' || type === 'copy_liquid') && selectedVersion === heldVersion) {
       const name = type === 'copy_part' ? partLabel(result.body.part) : labelFor(result.body.cell || cell);
@@ -2284,12 +2300,14 @@ function tick(now) {
     selection?.cell?.fluid === 'lava' ? `${attackHint} — убрать лаву` : '';
   const editing=wieldWorldEdit();
   const framedItem=!hitPlayer && !npcTarget && framedItemStack(frameTarget?.item);
-  const aimedItem=!editing && (dropTarget?.item || framedItem);
+  const showTarget=view.showsTargetOverlay && !editing;
+  const aimedItem=showTarget && (dropTarget?.item || framedItem);
   const entry=aimedItem && entryForInventoryStack(aimedItem);
-  const status = editing ? worldEdit.hint(touchMode) : frameTarget?.kind==='painting' ? `Картина · ${attackHint} — снять` :
+  const status = editing ? worldEdit.hint(touchMode) : !showTarget ? '' :
+    frameTarget?.kind==='painting' ? `Картина · ${attackHint} — снять` :
     entry ? entry.name : [selected,interaction,fluidHint].filter(Boolean).join('  /  ');
   const sourceId=entry ? formatMinecraftId(minecraftItemCode(aimedItem,entry)) :
-    editing || hitPlayer || npcTarget || frameTarget || seatTarget?.entity ? '' :
+    !showTarget || hitPlayer || npcTarget || frameTarget || seatTarget?.entity ? '' :
       formatMinecraftId(minecraftTargetCode(selection));
   if (selectionStatus.textContent !== status) selectionStatus.textContent = status;
   setTargetDetail(selectionDetails, entry ? itemTooltip(aimedItem,status,{withLore:true}).slice(status.length+1) : '');

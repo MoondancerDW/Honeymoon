@@ -8,6 +8,7 @@ import {isCoverMaterial} from '../world/geometry.mjs';
 import {FAKE_WATER} from '../world/fluid-state.mjs';
 import {NPC_EDITOR_WAND_ID,NPC_EDITOR_WAND_KEY} from '../world/npc-editor-wand.mjs';
 import {lightingPlacementName} from '../world/placement-lighting.mjs';
+import {modWorkbenchData} from '../world/mod-workbench-data.mjs';
 
 const rails = [
   [66, 'Рельсы', 'Rail'],
@@ -25,11 +26,47 @@ const invisibleFrame = {...frame,key:CREATIVE_INVISIBLE_FRAME_KEY,damage:1,name:
   english:'Invisible Item Frame',invisible:true};
 const painting={...frame,key:'creative:321:0',id:321,kind:'painting',name:'Картина',english:'Painting'};
 const placeableProps=[
-  {...frame,key:'creative:354:0',id:354,kind:'block-item',name:'Торт',english:'Cake',blockKey:'legacy:92:0'},
-  {...frame,key:'creative:390:0',id:390,kind:'block-item',name:'Цветочный горшок',english:'Flower Pot',blockKey:'legacy:140:0'},
-];
+  [324,'Деревянная дверь','Wooden Door'],[330,'Железная дверь','Iron Door'],
+  [331,'Красная пыль','Redstone'],[354,'Торт','Cake'],[355,'Кровать','Bed'],[356,'Повторитель','Repeater'],
+  [379,'Варочная стойка','Brewing Stand'],[380,'Котёл','Cauldron'],[390,'Цветочный горшок','Flower Pot'],
+].map(([id,name,english])=>{
+  const key=`creative:${id}:0`;
+  return {...frame,key,id,kind:'block-item',name,english,blockKey:itemPlacementCells.get(key)};
+});
 const npcWand = {key:NPC_EDITOR_WAND_KEY,id:NPC_EDITOR_WAND_ID,damage:0,kind:'flat-item',name:'Инструмент настройки NPC',
   english:'NPC Wand',mod:'Custom NPCs',category:'items',technical:false,placeable:true};
+
+const bagColors = ['белая','оранжевая','сиреневая','голубая','жёлтая','салатовая','розовая','серая',
+  'светло-серая','бирюзовая','фиолетовая','синяя','коричневая','зелёная','красная','чёрная'];
+
+function addRedPowerCraftVariants(catalog, captured, flat) {
+  const ordinaryVariants = new Map([
+    ['creative:9336:400', ['Разряженная звуковая отвёртка','Discharged Sonic Screwdriver']],
+    ['creative:9342:1', ['Системная дискета','System Floppy']],
+    ['creative:9342:2', ['Загрузочная дискета','Boot Floppy']],
+  ]);
+  const keys = new Set(modWorkbenchData.map(({output:[key]}) => key));
+  for (const key of keys) {
+    if (captured.has(key) || flat.has(key)) continue;
+    const [, idText, damageText] = key.split(':');
+    const id = Number(idText), damage = Number(damageText);
+    if ((id === 9268 && bagColors[damage]) || ordinaryVariants.has(key)) {
+      const [name, english] = ordinaryVariants.get(key) ??
+        ['Холщовая сумка · ' + bagColors[damage], 'Canvas Bag'];
+      flat.set(key, {...flat.get('creative:' + id + ':0'), key, id, damage, name, english, mod:'RedPower',
+        category:'items', kind:'flat-item', technical:false, placeable:true});
+    }
+    const meta = id === 750 ? [1,3,5][(damage >> 8) - 64] : undefined;
+    if (meta === undefined || !isCoverMaterial(damage & 255)) continue;
+    const material = captured.get('creative:750:' + (damage & 255))?.name;
+    const type = (damage >> 8) - 64;
+    const name = ['Провод в оболочке','Кабель в оболочке','Кабель Blulectric в оболочке'][type];
+    const english = ['Jacketed Wire','Jacketed Cable','Jacketed Blulectric Cable'][type];
+    catalog.entries.push({key, blockKey:'legacy:750:' + meta, id, meta, damage,
+      name:material ? name + ' · ' + material : name, english, mod:'RedPower', category:'redpower',
+      kind:'jacket', technical:false, object:{data:{cons:64,post:damage & 255,md:0,pwr:0}}});
+  }
+}
 
 export function readCreativeCatalog(generated, project = fileURLToPath(new URL('..', import.meta.url)), flatItems = []) {
   let catalog;
@@ -65,6 +102,7 @@ export function readCreativeCatalog(generated, project = fileURLToPath(new URL('
     if (!extra.has(key) && (blockKey || !captured.has(key))) extra.set(key,{key,id,damage,name,english,mod,kind:blockKey?'block-item':'flat-item',
       ...consumableName(id,damage),...(blockKey&&{blockKey}),category:'items',technical:false,placeable:true});
   }
+  addRedPowerCraftVariants(catalog, captured, extra);
   catalog.entries.push(...extra.values());
   if (catalog.tabs && !catalog.tabs.some(tab => tab.id === 'items')) catalog.tabs.push({id:'items',label:'Предметы'});
   const placeable = new Set();

@@ -20,7 +20,7 @@ import {createHeldItems} from './held-items.mjs';
 import { createBoats } from './boats.mjs';
 import { createItemFrames } from './item-frames.mjs';
 import { guidedMicroblock, isMicroblockCell, isMicroPart, microblockAddition, microblockKey, microblockPattern,
-  microblockRemoval, partBoxesOverlapBox, partBoxesOverlapVoxels, PART_SLOT_LIMIT, publicMicroPart } from '../world/microblocks.mjs';
+  microblockRemoval, PART_SLOT_LIMIT, publicMicroPart } from '../world/microblocks.mjs';
 import { BED_SURFACE_HEIGHT, chiselMaterialShape, coverBoxes } from '../world/geometry.mjs';
 import { CRAWL_SPEED, FLIGHT_SPRINT_SPEED, FREE_FALL_START_SPEED, GROUND_SPRINT_SPEED, MINECRAFT_JUMP_HEIGHT, POSITION_BATCH_LIMIT, POSITION_FLIGHT_DROP_LIMIT, POSITION_STEP_LIMIT,
   POSITION_TRAIL_LIMIT, POSITION_VERTICAL_STEP_LIMIT, WORLD_GRAVITY, flightPositionCost, isPlayerStance,
@@ -47,7 +47,9 @@ import {cakeBlock, decorationContents, flowerPot, glassJar, jarInsert,
 import {orientPlacedBlock,orientWallAttachment,placementFace,placementHeading,placementRotation} from '../world/placement-heading.mjs';
 import {orientedLightPlacement} from '../world/placement-lighting.mjs';
 import {modWallPlacement,orientModBlock,orientModObject} from '../world/placement-mods.mjs';
-import {craftingTableRecipe,workbenchRecipes} from '../world/workbench-recipes.mjs';
+import {craftingTableRecipe,matchWorkbench,workbenchRecipes} from '../world/workbench-recipes.mjs';
+import {craftStack,craftingIngredientKey} from '../world/crafting-catalog.mjs';
+import {craftWorkbenchGrid,craftingInventoryStack} from './workbench-grid.mjs';
 import {paintingItemKey} from '../world/paintings.mjs';
 import {seedPlant,seedSoil,seedSpiral} from '../world/seed-plants.mjs';
 
@@ -200,7 +202,7 @@ function normalizeAction(body) {
     if (body.type === 'place_part') {
       if (!isMicroPart(body.part)) throw new RequestError(400, 'invalid_part');
       if (input.creativeItem && !body.part.bounds) throw new RequestError(400, 'invalid_part');
-      input.part = publicMicroPart(body.part);
+      input.part = publicMicroPart({...body.part, layer:0});
       if (body.part.bounds) {
         if (!Number.isInteger(body.orientation) || body.orientation < 0 || body.orientation >= 24) {
           throw new RequestError(400, 'invalid_heading');
@@ -1145,11 +1147,10 @@ export function createGame(base, store, geometry, {
       const part = view.parts?.find(({slot}) => slot === input.partSlot);
       if (!part || !isMicroPart(part)) throw new RequestError(409, 'part_missing');
       if (!physical.visiblePart(position, x, y, z, part.slot, hit)) throw new RequestError(403, 'outside_reach');
-      const neighbors = (dx, dy, dz) => cellView(getCurrent(x + dx, y + dy, z + dz));
-      const boxes = (geometry.selectionFor ?? geometry.shapeFor)(view, neighbors).filter(box => box.partSlot === part.slot);
+      const boxes = coverBoxes(view.parts).filter(box => box.partSlot === part.slot);
       const pattern = microblockPattern(boxes);
       if (!pattern) throw new RequestError(409, 'incompatible_part');
-      const copied = publicMicroPart(part);
+      const copied = publicMicroPart({...part, layer:0});
       store.putClipboard(player, {part:copied, pattern});
       return {worldRevision: store.worldRevision(), changes: [], effects: [], part: copied, pattern};
     }
@@ -1174,7 +1175,7 @@ export function createGame(base, store, geometry, {
       const next = microblockRemoval(parts, part.slot, {
         mayReshape: slot => owned.some(remaining => remaining.slot === slot && remaining.owner),
       });
-      if (!next || partBoxesOverlapVoxels(next.boxes, current.voxels)) throw new RequestError(409, 'incompatible_part');
+      if (!next) throw new RequestError(409, 'incompatible_part');
       if (next.reshaped && playerOverlaps(x, y, z, {key: microblockKey, parts: next.parts}, player)) {
         throw new RequestError(409, 'occupied');
       }
@@ -1201,12 +1202,12 @@ export function createGame(base, store, geometry, {
       if (!proposal || !samePoint(proposal, input) ||
           JSON.stringify(proposal.part.bounds) !== JSON.stringify(input.part.bounds)) throw new RequestError(403, 'outside_reach');
     }
-    const added = microblockAddition(parts, input.part, current.voxels);
+    const added = microblockAddition(parts, {...input.part, layer:store.worldRevision() + 1});
     if (!added) throw new RequestError(409, 'incompatible_part');
     const next = {key: microblockKey, object: null, parts: added.parts, voxels: current.voxels};
     if (playerOverlaps(x, y, z, next, player)) throw new RequestError(409, 'occupied');
-    const nextOwners = [...owned, {...input.part, owner: player}].sort((a, b) => a.slot - b.slot);
-    return writeMicroParts(current, nextOwners, input.part);
+    const nextOwners = [...owned, {...added.placed, owner: player}].sort((a, b) => a.slot - b.slot);
+    return writeMicroParts(current, nextOwners, added.placed);
   }
 
   function chiselMaterial(cell) {
@@ -1269,7 +1270,7 @@ export function createGame(base, store, geometry, {
       if (!surface || against.partSlot !== surface.partSlot ||
           (!anchor.voxels && surface.partSlot === undefined && !chiselMaterial(anchor))) throw new RequestError(403, 'outside_reach');
       const next = chiselPlacementAtHit(against, surface.hit, surface.face,
-        surface.partSlot === undefined ? anchor.voxels : undefined, surface.partSlot);
+        surface.partSlot === undefined ? anchor.voxels : undefined, surface.partSlot, surface.voxel);
       if (!next || !samePoint(next, input) || next.voxel !== voxel) throw new RequestError(403, 'outside_reach');
       const brush = voxelBrush(voxel, size);
       if (brush.indices.some(index => voxelMaterialAt(current.voxels, index))) throw new RequestError(409, 'occupied');
@@ -1278,23 +1279,27 @@ export function createGame(base, store, geometry, {
         throw new RequestError(409, 'voxel_material_limit');
       }
       const {box} = brush;
-      if (multipart && partBoxesOverlapBox(coverBoxes(cellView(current).parts), box)) throw new RequestError(409, 'occupied');
       if (chiselMaterialShape(material).solid && activePositions(player).some(feet => physical.overlapsBox(feet, x, y, z, box))) {
         throw new RequestError(409, 'occupied');
       }
-      return writeVoxels(player, current, writeVoxelBrush(current.voxels, brush, material), material);
+      const layer = multipart ? store.worldRevision() + 1 : 0;
+      const nextVoxels = writeVoxelBrush(current.voxels, brush, material, layer);
+      return writeVoxels(player, current, nextVoxels, material);
     }
 
     if (type === 'remove_voxel') checkVoxelEditable(current,true);
     if (!current.voxels && !chiselMaterial(current)) throw new RequestError(409, 'invalid_material');
     const surface = physical.targetAtHit(position, x, y, z, hit, true);
     if (!surface || surface.partSlot !== undefined ||
-        chiselVoxelAtHit(current, surface.hit, surface.face, current.voxels, current.cell) !== voxel) {
+        (surface.voxel ?? chiselVoxelAtHit(current, surface.hit, surface.face, current.voxels, current.cell)) !== voxel) {
       throw new RequestError(403, 'outside_reach');
     }
     const material = chiselMaterialKey(current.voxels ? voxelMaterialAt(current.voxels, voxel) : current.cell);
     if (!material) throw new RequestError(409, 'empty_cell');
-    if (type === 'copy_voxel') return {worldRevision: store.worldRevision(), changes: [], effects: [], material};
+    if (type === 'copy_voxel') {
+      const size = current.voxels && voxelRemovalBrush(current.voxels, voxel, 2).indices.length === 8 ? 2 : 1;
+      return {worldRevision: store.worldRevision(), changes: [], effects: [], material, size};
+    }
     const voxels = current.voxels ?? chiselSourceVolume(current.cell, geometry.shapeFor(cellView(current),
       (dx, dy, dz) => cellView(getCurrent(x + dx, y + dy, z + dz))));
     const brush = voxelRemovalBrush(current.voxels, voxel, size);
@@ -1668,11 +1673,15 @@ export function createGame(base, store, geometry, {
     return result;
   }
 
-  function craft(player,id,station) {
+  function craft(player,id,station,grid) {
     if (survival?.dead(player)) throw new RequestError(409,'player_dead');
     if (spectators.has(player)) throw new RequestError(403,'spectator_action');
-    const recipe=[craftingTableRecipe,...basicRecipes,...workbenchRecipes].find(entry=>entry.id===id);
-    if (!recipe) throw new RequestError(400,'invalid_recipe');
+    const native=grid!==undefined;
+    const recipe=native?null:[craftingTableRecipe,...basicRecipes,...workbenchRecipes].find(entry=>entry.id===id);
+    if (native?id!==undefined:!recipe) throw new RequestError(400,'invalid_recipe');
+    if (native && (!Array.isArray(grid) || ![4,9].includes(grid.length) || station!==undefined && grid.length!==9)) {
+      throw new RequestError(400,'invalid_craft_grid');
+    }
     if (station!==undefined) {
       const {x,y,z}=point(station,true);
       const table=getCurrent(x,y,z);
@@ -1680,7 +1689,11 @@ export function createGame(base, store, geometry, {
       if (station.expectedRevision!==table.revision) throw new RequestError(409,'stale_cell');
       const hit=station.hit===undefined?undefined:point(station.hit);
       if (!physical.visible(playerSight(player),x,y,z,hit)) throw new RequestError(403,'workbench_too_far');
-    } else if (recipe.station==='workbench') throw new RequestError(409,'workbench_required');
+    } else if (native?grid.length===9:recipe.station==='workbench') throw new RequestError(409,'workbench_required');
+    if (native) {
+      chargeAction(player,clock());
+      return store.atomic(()=>craftWorkbenchGrid(player,grid,inventory,creativeItems,matchWorkbench));
+    }
     return store.atomic(()=>{
       const state=inventory.read(player);
       for (const ingredient of recipe.ingredients) {
@@ -1688,7 +1701,7 @@ export function createGame(base, store, geometry, {
         for (let slot=0;slot<state.slots.length&&need;slot++) {
           const stack=state.slots[slot];
           const [block,meta]=blockState(stack?.cell??stack?.key);
-          if (!stack || (ingredient.key ? stack.key!==ingredient.key :
+          if (!stack || (ingredient.key ? craftingIngredientKey(stack)!==ingredient.key :
             block!==ingredient.block || ingredient.meta!==undefined && ingredient.meta!==meta)) continue;
           const count=Math.min(need,stack.count);
           need-=count;
@@ -1696,11 +1709,10 @@ export function createGame(base, store, geometry, {
         }
         if (need) throw new RequestError(409,'missing_ingredients');
       }
-      const block=recipe.output.startsWith('legacy:');
-      const stack={key:recipe.output,count:recipe.count,...(block&&{cell:recipe.output})};
+      const stack=craftingInventoryStack(craftStack([recipe.output,recipe.count]),creativeItems);
       if (inventory.insert(state,stack)) throw new RequestError(409,'inventory_full');
       for (const returned of recipe.returns??[]) {
-        if (inventory.insert(state,returned)) throw new RequestError(409,'inventory_full');
+        if (inventory.insert(state,craftingInventoryStack(craftStack(returned),creativeItems))) throw new RequestError(409,'inventory_full');
       }
       return inventory.replace(player,state);
     });

@@ -82,6 +82,21 @@ function decoded(voxels) {
 
 // Callers treat a decoded snapshot as immutable. Edits copy the typed array.
 export const decodeVoxels = voxels => decoded(voxels)?.samples ?? null;
+
+const voxelLayerStates = new WeakMap();
+
+// Store sparse groups of samples placed by the same edit. Old or untouched
+// samples have priority zero.
+export function voxelLayers(voxels) {
+  if (!voxels?.layers?.length) return null;
+  let layers = voxelLayerStates.get(voxels);
+  if (!layers) {
+    layers = new Float64Array(VOXEL_COUNT);
+    for (const [layer, ...indices] of voxels.layers) for (const index of indices) layers[index] = layer;
+    voxelLayerStates.set(voxels, layers);
+  }
+  return layers;
+}
 export const isFullVoxels = voxels => decoded(voxels)?.count === VOXEL_COUNT;
 export const isSolidFullVoxels = voxels => isFullVoxels(voxels) && decoded(voxels).allSolid;
 export const isOpaqueFullVoxels = voxels => isFullVoxels(voxels) && decoded(voxels).opaque;
@@ -129,7 +144,7 @@ export function writeVoxel(voxels, index, material) {
   return writeVoxelBrush(voxels, voxelBrush(index, 1), material);
 }
 
-export function writeVoxelBrush(voxels, brush, material) {
+export function writeVoxelBrush(voxels, brush, material, layer = 0) {
   if (material !== null && !isChiselMaterial(material)) throw new RangeError('Invalid chisel edit');
   const input = voxels ? decodeVoxels(voxels) : null;
   if (voxels && !input) throw new RangeError('Invalid chisel volume');
@@ -150,6 +165,13 @@ export function writeVoxelBrush(voxels, brush, material) {
   const quarters = (voxels?.quarters ?? []).filter(index => !changedGroups.has(index));
   if (material !== null && brush.indices.length === 8) quarters.push(brush.indices[0]);
   if (quarters.length) result.quarters = quarters.sort((a, b) => a - b);
+  if (layer || voxels?.layers) {
+    const changed = new Set(brush.indices);
+    const layers = (voxels?.layers ?? []).map(([priority, ...indices]) =>
+      [priority, ...indices.filter(index => !changed.has(index))]).filter(group => group.length > 1);
+    if (layer && material !== null) layers.push([layer, ...brush.indices]);
+    if (layers.length) result.layers = layers;
+  }
   return result;
 }
 
@@ -193,8 +215,8 @@ export function voxelAtHit(cell, hit, face, inward = true, voxels) {
   return local.every(isCoordinate) ? voxelIndex(...local) : null;
 }
 
-export function voxelPlacementAtHit(cell, hit, face, voxels) {
-  const coordinate = inwardVoxel(cell, hit, face, voxels);
+export function voxelPlacementAtHit(cell, hit, face, voxels, picked) {
+  const coordinate = isIndex(picked) ? voxelCoordinate(picked) : inwardVoxel(cell, hit, face, voxels);
   if (!coordinate) return null;
   const adjacent = coordinate.map((value, axis) => value + face[axis]);
   const delta = adjacent.map(value => Math.floor(value / 8));
@@ -225,7 +247,12 @@ export function voxelCollisionBoxes(voxels) {
   return result;
 }
 
-function mergeVoxelBoxes(mask) {
+function selectionProperties(kind) {
+  const fluid = fluidKinds[kind - 2];
+  return {solid:kind === 1, mode:fluid === 'water' ? 'blend' : 'opaque', ...(fluid && {fluid})};
+}
+
+export function mergeVoxelBoxes(mask, describe = selectionProperties) {
   const result = [];
   for (let y = 0; y < 8; y++) for (let z = 0; z < 8; z++) for (let x = 0; x < 8; x++) {
     const kind = mask[voxelIndex(x, y, z)];
@@ -245,18 +272,16 @@ function mergeVoxelBoxes(mask) {
     for (let yy = y; yy < y1; yy++) for (let zz = z; zz < z1; zz++) {
       mask.fill(0, voxelIndex(x, yy, zz), voxelIndex(x1, yy, zz));
     }
-    const fluid = fluidKinds[kind - 2];
-    result.push({...voxelBounds([x, y, z], [x1, y1, z1]), solid:kind === 1,
-      mode:fluid === 'water' ? 'blend' : 'opaque', ...(fluid && {fluid})});
+    result.push({...describe(kind), ...voxelBounds([x, y, z], [x1, y1, z1])});
   }
   return result;
 }
 
-export function voxelFaces(voxels, neighbor, opaqueFullNeighbor) {
-  const samples = decodeVoxels(voxels);
-  if (!samples) return empty;
+export function voxelFaces(voxels, neighbor, opaqueFullNeighbor, resolved, resolvedNeighbor) {
+  const state = resolved ?? decoded(voxels);
+  if (!state?.samples) return empty;
   const result = [];
-  const materials = decoded(voxels).shapes;
+  const {samples, shapes:materials} = state;
   const mask = new Uint16Array(64);
   for (let face = 0; face < 6; face++) {
     const axis = face >> 1, positive = face & 1;
@@ -265,7 +290,7 @@ export function voxelFaces(voxels, neighbor, opaqueFullNeighbor) {
     const [normal, uStride, vStride] = [strides[axis], strides[uAxis], strides[vAxis]];
     const adjacentCell = neighbor?.(face);
     const adjacentVoxels = adjacentCell?.voxels;
-    const adjacentState = decoded(adjacentVoxels);
+    const adjacentState = resolvedNeighbor?.(face) ?? decoded(adjacentVoxels);
     const adjacent = adjacentState?.samples;
     const adjacentOpaque = !adjacent && opaqueFullNeighbor?.(face);
     const adjacentMaterial = adjacent || adjacentOpaque !== undefined ? null :
@@ -286,8 +311,14 @@ export function voxelFaces(voxels, neighbor, opaqueFullNeighbor) {
         const next = boundary ? adjacent?.[neighborPlane + offset] : samples[plane + offset + side * normal];
         const current = materials[value - 1];
         const nextShape = next && (boundary ? adjacentState.shapes : materials)[next - 1];
-        const covered = nextShape && (nextShape === current || (current.fluid && current.fluid === nextShape.fluid) ||
-          nextShape.solid && nextShape.mode === 'opaque');
+        const ordered = resolved || boundary && adjacentState?.layered;
+        const currentOpaque = current.solid && current.mode === 'opaque';
+        const sameSurface = nextShape && (nextShape === current ||
+          current.surfaceMaterial !== undefined && current.surfaceMaterial === nextShape.surfaceMaterial ||
+          current.fluid && current.fluid === nextShape.fluid);
+        const covered = nextShape && (sameSurface || nextShape.solid && nextShape.mode === 'opaque' ||
+          ordered && !currentOpaque && ((nextShape.layer ?? 0) > (current.layer ?? 0) ||
+            (nextShape.layer ?? 0) === (current.layer ?? 0) && positive));
         mask[u + 8 * v] = covered ? 0 : value;
       }
       for (let v = 0; v < 8; v++) for (let u = 0; u < 8; u++) {

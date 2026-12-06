@@ -1,5 +1,5 @@
 import { PLAYER } from '../world/player-body.mjs';
-import { intersectSelection } from '../world/selection.mjs';
+import { intersectSelection, nearerSelection, voxelOnSelection } from '../world/selection.mjs';
 import { withLoggedFluid } from '../world/logged-fluid.mjs';
 
 export { PLAYER };
@@ -217,7 +217,7 @@ export function physics(base, geometry, getCell, models) {
     const min = point.map((value, axis) => Math.floor(Math.min(origin[axis], value)));
     const max = point.map((value, axis) => Math.floor(Math.max(origin[axis], value)));
     let closest = null;
-    let closestSolid;
+    let closestBox;
     // Same selection boxes, axis traversal and tie order as client picking.
     for (let yy = min[1] - 1; yy <= max[1]; yy++) {
       for (let zz = min[2] - 1; zz <= max[2] + 1; zz++) {
@@ -226,13 +226,10 @@ export function physics(base, geometry, getCell, models) {
             const result = intersectSelection(origin, direction, box, xx, yy, zz, range + tolerance,
               Boolean(box.loggedFluid) || chiseling && box.solid === false);
             if (!result) continue;
-            const solid = box.solid !== false;
-            const preferSolid = chiseling && solid && !closestSolid &&
-              Math.abs(result.length - (closest?.length ?? -1)) < 1e-7;
-            if (closest && result.length >= closest.length && !preferSolid) continue;
-            closest = {x: xx, y: yy, z: zz, partSlot: box.partSlot, face: result.offset, length: result.length,
+            if (!nearerSelection(result,box,closest,closestBox,chiseling)) continue;
+            closest = {x: xx, y: yy, z: zz, partSlot: box.partSlot, offset: result.offset, length: result.length,
               ...(box.loggedFluid && {liquid:box.loggedFluid}) };
-            closestSolid = solid;
+            closestBox = box;
           }
         }
       }
@@ -241,7 +238,9 @@ export function physics(base, geometry, getCell, models) {
         Math.abs(closest.length - range) > tolerance) return null;
     const surface = Object.fromEntries(axisNames.map((axis, index) =>
       [axis, origin[index] + direction[index] * closest.length]));
-    return {...closest, hit: surface};
+    const {offset,...target}=closest;
+    const voxel=voxelOnSelection(target,surface,offset,closestBox);
+    return {...target,face:offset,hit:surface,...(voxel!==undefined && {voxel})};
   }
 
   function visiblePart(position, x, y, z, partSlot, hit) {

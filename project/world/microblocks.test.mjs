@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as geometry from './geometry.mjs';
 import { guidedMicroblock, guidedMicroblockHitKey, isMicroPart, microblockAddition, microblockKey, microblockPattern,
-  microblockPlacement, microblockRemoval } from './microblocks.mjs';
+  microblockPlacement, microblockRemoval, microblockRestoration } from './microblocks.mjs';
 import { voxelIndex, writeVoxel } from './voxel-chisel.mjs';
 import { physics } from '../server/physics.mjs';
 
@@ -40,11 +40,18 @@ test('hollow bars share one slot and target rays must reach the exact part', () 
   assert.equal(body.visiblePart(centeredEye, 0, 0, 0, 3, openRay), true);
 });
 
-test('multiple shapes fit only when their volumes and existing slot shapes remain intact', () => {
+test('overlapping parts keep their full shape and independent slot', () => {
   const original = [part(0)];
-  assert.equal(microblockAddition(original, part(2)), null, 'perpendicular plates intersect');
-  assert.equal(microblockAddition(original, part(0, 3)), null, 'a slot cannot be claimed twice');
-  assert.equal(microblockAddition(original, part(26)), null, 'a column through a plate would be truncated');
+  const side = microblockAddition(original, part(2));
+  assert.deepEqual(side.placed.bounds, [[0,0,0,8,8,1]]);
+  assert.equal(side.boxes.find(box=>box.partSlot===0).y1,.125);
+  assert.equal(microblockRestoration(original, part(2)), null, 'map repair avoids intersecting builds');
+  const hollow = microblockAddition(original, part(0, 3));
+  assert.equal(hollow.placed.slot, 29);
+  assert.equal(hollow.placed.sourceSlot, 0);
+  assert.equal(hollow.placed.bounds.length, 4);
+  const post = microblockAddition(original, part(26));
+  assert.deepEqual(post.placed.bounds, [[3,0,3,5,8,5]]);
   const withTop = microblockAddition(original, part(13));
   const withMiddle = microblockAddition(withTop.parts, part(27));
   assert.deepEqual(withMiddle.parts.map(item => item.slot), [0, 13, 27]);
@@ -63,9 +70,9 @@ test('preview chooses valid same-cell slots or the clicked neighboring cube', ()
   const world = {cellAt: (x, y, z) => x === 0 && y === 0 && z === 0 ? cell : null};
   const target = {x:0,y:0,z:0,cell,partSlot:0,offset:[0,1,0],hit:{x:.5,y:.125,z:.5}};
   const within = microblockPlacement(world, target, part(0));
-  assert.deepEqual([within.x, within.y, within.z, within.part.slot], [0, 0, 0, 1]);
+  assert.deepEqual([within.x, within.y, within.z, within.part.slot], [0, 0, 0, 0]);
   assert.deepEqual(within.against, {x:0,y:0,z:0,partSlot:0});
-  assert.ok(within.boxes.every(box => box.partSlot === 1));
+  assert.ok(within.boxes.every(box => box.partSlot === 29));
   const next = microblockPlacement(world, target, part(0), {adjacent: true});
   assert.deepEqual([next.x, next.y, next.z, next.part.slot], [0, 1, 0, 0]);
   assert.equal(microblockPlacement({...world, hasChunk:()=>false}, target, part(0)), null);
@@ -92,6 +99,7 @@ test('copied patterns stack and follow the hit without changing other pieces', (
   const otherAim = microblockPlacement(world,{...target,cell,partSlot:29,hit:{x:.7,y:.25,z:.2}},peg);
   assert.deepEqual(otherAim.part.bounds, [[5,2,1,6,3,2]]);
   const sculpted = writeVoxel(null,voxelIndex(5,2,1),'legacy:20:0');
-  assert.equal(microblockAddition(cell.parts, otherAim.part, sculpted), null);
-  assert.ok(microblockAddition(cell.parts, otherAim.part, writeVoxel(null,voxelIndex(4,2,1),'legacy:89:0')));
+  assert.ok(microblockAddition(cell.parts, otherAim.part));
+  assert.equal(microblockRestoration(cell.parts, otherAim.part, sculpted), null);
+  assert.ok(microblockRestoration(cell.parts, otherAim.part, writeVoxel(null,voxelIndex(4,2,1),'legacy:89:0')));
 });

@@ -11,6 +11,7 @@ import {buildSectionVisibility, isOcclusionBlock, markOcclusionBlock} from './se
 import {appendFoliage,leafBlock} from './foliage-mesh.mjs';
 import {isTreeLog, joinsLogEnds, logAxis, roundedLogSurfaces} from './rounded-logs.mjs';
 import {blockFaceVertices,boxFaceFragments,canClipBoxFace} from '/world/block-faces.mjs';
+import {layeredCoverVolume,layeredSelection} from '/world/layered-covers.mjs';
 
 const {shapeFor, ATLAS_GRID, TILE_SIZE, FACES} = geometry;
 const SIDE = 18;
@@ -178,21 +179,20 @@ function neighborLight(light, at, x, y, z) {
   return sky << 4 | block;
 }
 
-function makeShape(key, at, cell, neighbors, edited) {
+function makeShape(key, at, cell, neighbors, edited, layered) {
   // Stairs and connected shapes can read neighboring cells. Include their face neighbors.
   const connected = geometry.shapeDependsOnNeighbors(key) ||
     models.jammy?.models[key] && isJammyConnectableSeat(models.jammy, key);
-  const cacheable = !connected && !cell?.object && !edited && !key.startsWith('cover:');
+  const cacheable = !connected && !cell?.object && !edited && !layered && !key.startsWith('cover:');
   if (cacheable && cache.has(key)) return cache.get(key);
   const adjacent = (dx, dy, dz) => neighbors(at + dx + dz * SIDE + dy * SIDE * SIDE);
   const model = extractedModel(models, cell || key, adjacent);
   const atlasModel = model || key.startsWith('legacy:1526:') && !carpentryModel ? null : geometry.sourceAtlasModel(key);
-  const boxes = model || atlasModel ? [] : geometry.standingSignMesh(key) ??
+  const boxes = layered ? layeredSelection(layered) : model || atlasModel ? [] : geometry.standingSignMesh(key) ??
     geometry.redPowerTubeMesh(cell || key, adjacent) ?? geometry.redPowerWireMesh(cell || key, adjacent) ??
     geometry.chestMesh(cell || key, adjacent) ??
-    geometry.bedMesh(key) ??
-    (cell?.voxels && cell.parts ? geometry.coverBoxes(cell.parts) : shapeFor(cell || key, adjacent));
-  const shape = {boxes, model, atlasModel, full: boxes.find(fullCube)};
+    geometry.bedMesh(key) ?? shapeFor(cell || key, adjacent);
+  const shape = {boxes, model, atlasModel, full: boxes.find(fullCube), layered};
   if (cacheable) {
     if (cache.size >= MAX_CACHED_SHAPES) cache.delete(cache.keys().next().value);
     cache.set(key, shape);
@@ -228,8 +228,14 @@ function precise({indices, light, objects, microblocks, sculpted, logged, connec
     return object || composition ? {key, ...composition, object} : key;
   }
   function shape(at) {
-    if (!indices[at] || hasSculptures && voxelCells.has(at) && !editedParts.has(at)) return null;
-    if (!rendered.has(at)) rendered.set(at, makeShape(palette[indices[at]], at, cell(at), cell, editedParts.has(at)));
+    if (!indices[at]) return null;
+    if (!rendered.has(at)) {
+      const current=cell(at);
+      const layered=layeredCoverVolume(current);
+      const sculptedOnly=hasSculptures && voxelCells.has(at) && !editedParts.has(at);
+      rendered.set(at,sculptedOnly && !layered ? null :
+        makeShape(palette[indices[at]],at,current,cell,editedParts.has(at),layered));
+    }
     return rendered.get(at);
   }
   function logAt(at, knownShape) {
@@ -248,7 +254,7 @@ function precise({indices, light, objects, microblocks, sculpted, logged, connec
     });
   }
   function opaqueVoxels(at) {
-    return hasSculptures && isOpaqueFullVoxels(voxelCells.get(at));
+    return shape(at)?.layered?.opaque ?? (hasSculptures && isOpaqueFullVoxels(voxelCells.get(at)));
   }
   function fullNeighborFace(at, axis, face, block = shape(at)) {
     if (opaqueVoxels(at)) return true;
@@ -390,20 +396,31 @@ function precise({indices, light, objects, microblocks, sculpted, logged, connec
           }
         }
         const voxels = hasSculptures && voxelCells.get(at);
-        if (voxels) {
+        const blockShape=shape(at);
+        const layered=blockShape?.layered;
+        if (voxels || layered) {
           const next = face => at + FACES[face][face >> 1] * STRIDE[face >> 1];
-          const faces = voxelFaces(voxels, face => cell(next(face)), face => fullNeighborFace(next(face), NOT_A_LOG, face));
+          const faces = voxelFaces(voxels,face=>cell(next(face)),face=>fullNeighborFace(next(face),NOT_A_LOG,face),
+            layered,face=>shape(next(face))?.layered);
           for (const {box, face} of faces) {
             const axis = face >> 1;
             const boundary = face & 1 ? box[MAX[axis]] === 1 : box[MIN[axis]] === 0;
-            const packed = light[boundary ? next(face) : at];
+            const adjacent=boundary?next(face):at;
+            const packed=light[adjacent];
+            const neighbor=boundary?shape(adjacent):null;
+            const nearbyBoxes=layered && !neighbor?.layered && neighbor?.boxes;
+            const fragments=nearbyBoxes?.length ? boxFaceFragments(box,0,[box],face,nearbyBoxes) : [box];
+            if (!fragments.length) continue;
             const out = box.fluid === 'water' ? layers.water ??= layer() : layers[box.mode] ?? layers.opaque;
-            faceQuad(out, box, face, origin, box.emissive ? 256 : packed,
-              box.faces[face], box.emissive ? 1 : FACE_SHADE[face]);
+            const smooth=box.material!==undefined && box.mode==='opaque' && packed>0 ?
+              faceLighting(adjacent,face,packed) : null;
+            for (const fragment of fragments) {
+              faceQuad(out,box,face,origin,box.emissive?256:smooth?.levels ?? packed,
+                box.faces[face],box.emissive?1:FACE_SHADE[face],-1,smooth?.shadow,undefined,0,fragment);
+            }
           }
-          if (!editedParts.get(at)?.length) continue;
+          if (layered || !editedParts.get(at)?.length) continue;
         }
-        const blockShape = shape(at);
         const {boxes, model, atlasModel} = blockShape;
         const treeAxis = logAt(at, blockShape);
         if (roundsHere(at, treeAxis)) {

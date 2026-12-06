@@ -36,12 +36,15 @@ function facePriority(box,face) {
   return alphaPriority+box.faces[face];
 }
 
+function compareFaces(first,firstFace,second,secondFace) {
+  return (second.layer ?? 0)-(first.layer ?? 0) || facePriority(first,firstFace)-facePriority(second,secondFace);
+}
+
 export function boxFaceFragments(box,boxIndex,boxes,face,neighborBoxes) {
   const axis=face>>1;
   const high=Boolean(face&1);
   const [outside,inside]=high?[MAX[axis],MIN[axis]]:[MIN[axis],MAX[axis]];
   const plane=box[outside];
-  const priority=facePriority(box,face);
   const tangents=AXES[face];
   let fragments=[box];
   for (let i=0;i<boxes.length;i++) {
@@ -50,8 +53,8 @@ export function boxFaceFragments(box,boxIndex,boxes,face,neighborBoxes) {
     // Opaque geometry continuing past this face hides it, even for a partial overlap.
     const crosses=high?other[inside]<=plane && other[outside]>plane:other[inside]>=plane && other[outside]<plane;
     const coincident=other[outside]===plane && other.faces[face]!==-1;
-    const candidate=facePriority(other,face);
-    const wins=candidate<priority || candidate===priority && i<boxIndex;
+    const priority=compareFaces(other,face,box,face);
+    const wins=priority<0 || priority===0 && i<boxIndex;
     if (!(crosses && other.mode==='opaque') && !(coincident && wins)) continue;
     fragments=fragments.flatMap(fragment=>subtractBox(fragment,other,tangents));
     if (!fragments.length) return fragments;
@@ -63,8 +66,8 @@ export function boxFaceFragments(box,boxIndex,boxes,face,neighborBoxes) {
     // retain one face and use the lower-coordinate cell to break remaining ties.
     if (other.mode!=='opaque') {
       if (box.mode==='opaque' || other[inside]!==neighborEdge || other.faces[neighborFace]===-1) continue;
-      const candidate=facePriority(other,neighborFace);
-      if (candidate>priority || candidate===priority && high) continue;
+      const priority=compareFaces(other,neighborFace,box,face);
+      if (priority>0 || priority===0 && high) continue;
     }
     fragments=fragments.flatMap(fragment=>subtractBox(fragment,other,tangents));
     if (!fragments.length) return fragments;

@@ -11,7 +11,7 @@ import {pistonHead} from './pistons.mjs';
 import {blockState,signalSides} from '../world/block-interactions.mjs';
 import {chiselSourceVolume} from '../world/chisel-surface.mjs';
 import {coverBoxes,shapeFor} from '../world/geometry.mjs';
-import {isMicroblockCell,microblockAddition,microblockKey,partBoxesOverlapBox,publicMicroPart} from '../world/microblocks.mjs';
+import {isMicroblockCell,microblockRestoration,microblockKey,partBoxesOverlapBox,publicMicroPart} from '../world/microblocks.mjs';
 import {bedMate} from '../world/seats.mjs';
 import {decodeVoxels,isChiselMaterial,voxelBox,voxelKey,writeVoxelBrush} from '../world/voxel-chisel.mjs';
 
@@ -36,10 +36,10 @@ function restoreParts(current, original, storedParts, owner) {
       if (existing.owner || existing.material !== part.material || existing.shape !== part.shape) blocked++;
       continue;
     }
-    const added = microblockAddition(parts,part,current.voxels);
+    const added = microblockRestoration(parts,part,current.voxels);
     if (!added) blocked++;
     else {
-      parts = added.parts;
+      parts = added;
       restored.push({...publicMicroPart(part),owner:null});
     }
   }

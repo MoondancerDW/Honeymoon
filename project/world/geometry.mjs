@@ -5,6 +5,7 @@ import {redPowerBoardFace, redPowerBoardShape, wirePanels, wireSelection} from '
 import {lampBounds,shapedLampCollision} from './redpower-lamps.mjs';
 import {fenceCubes, paneOpaqueBlocks} from './block-geometry-properties.mjs';
 import {isSolidFullVoxels, voxelCollisionBoxes, voxelKey, voxelSelectionBoxes} from './voxel-chisel.mjs';
+import {layeredCoverVolume, layeredSelection, layeredCollision} from './layered-covers.mjs';
 import {chestCollision, chestShape} from './chest-models.mjs';
 import {campfireMesh} from './campfire-model.mjs';
 import {railShape} from './rail-models.mjs';
@@ -429,11 +430,13 @@ export function coverBoxes(parts, frame = false) {
     result.push(box(bounds, material ?? tiles.unknown, {
       material: part.material,
       partSlot: part.slot,
+      ...(part.layer > 0 && {layer:part.layer}),
       mode: part.material === 7 ? 'cutout' : 'opaque',
       ...(material === undefined ? { approximation: 'Unidentified RedPower cover material' } : {}),
     }));
   };
-  for (const part of parts.filter(part => part.slot < 6).sort((a, b) => a.slot - b.slot)) {
+  const native = parts.filter(part => !part.bounds);
+  for (const part of native.filter(part => part.slot < 6).sort((a, b) => a.slot - b.slot)) {
     const { slot } = part;
     const shape = frame && [1, 4].includes(part.shape) ? part.shape - 1 : part.shape;
     const thickness = (plateThickness[shape] ?? 8) / 8;
@@ -463,7 +466,7 @@ export function coverBoxes(parts, frame = false) {
     }
   }
 
-  const corners = parts.filter(part => part.slot >= 6 && part.slot < 14);
+  const corners = native.filter(part => part.slot >= 6 && part.slot < 14);
   for (const part of corners) {
     const thickness = (partThickness[part.shape] ?? 8) / 8;
     const bounds = [...faceRange];
@@ -473,7 +476,7 @@ export function coverBoxes(parts, frame = false) {
     }
     owned(part, bounds);
   }
-  for (const part of parts.filter(part => part.slot >= 14 && part.slot < 26)) {
+  for (const part of native.filter(part => part.slot >= 14 && part.slot < 26)) {
     const thickness = (partThickness[part.shape] ?? 8) / 8;
     const bounds = [...faceRange];
     const sides = edgeSides[part.slot - 14];
@@ -492,7 +495,7 @@ export function coverBoxes(parts, frame = false) {
     owned(part, bounds);
   }
 
-  const columns = parts.filter(part => part.slot >= 26 && part.slot <= 28);
+  const columns = native.filter(part => part.slot >= 26 && part.slot <= 28);
   const radius = column => [0.125, 0.25, 0.375][column.shape] ?? 0.5;
   const widest = columns.reduce((largest, part) => !largest || radius(part) > radius(largest) ? part : largest, null);
   const centerRadius = widest && radius(widest);
@@ -1421,13 +1424,9 @@ export function neighborCollisionShapeDependsOn(cell) {
 
 export function shapeFor(cell, neighbors) {
   const key = keyOf(cell);
+  const layered=layeredCoverVolume(cell);
+  if (layered) return layeredSelection(layered);
   if (key === voxelKey) return voxelSelectionBoxes(cell.voxels);
-  if (cell?.voxels && cell.parts) {
-    if (!mixedCarvingBoxes.has(cell.voxels)) mixedCarvingBoxes.set(cell.voxels, new WeakMap());
-    const cache = mixedCarvingBoxes.get(cell.voxels);
-    if (!cache.has(cell.parts)) cache.set(cell.parts, [...coverBoxes(cell.parts), ...voxelSelectionBoxes(cell.voxels)]);
-    return cache.get(cell.parts);
-  }
   if (key === 'game:switch') return [box([0.375, 0.25, 0.75, 0.625, 0.65, 1], 96, GROUND_DECOR)];
   if (key === 'game:door') return [box([0, 0, 0.40625, 1, 1, 0.59375], 97, GLASS)];
   if (key === 'air') return AIR;
@@ -1457,7 +1456,6 @@ export function itemShapeFor(cell) {
   return shapes[0]?.decal ? (registryShape(id,meta) ?? shapes) : shapes;
 }
 
-const mixedCarvingBoxes = new WeakMap();
 const frameCollision = [box(CUBE, tiles.redPowerMachine + 1)];
 const brewingStandCollision = [box([0, 0, 0, 1, 0.125, 1], 157),
   box([0.4375, 0, 0.4375, 0.5625, 0.875, 0.5625], 156)];
@@ -1496,6 +1494,8 @@ export function selectionFor(cell, neighbors) {
 }
 
 export function collisionFor(cell, neighbors) {
+  const layered=layeredCoverVolume(cell);
+  if (layered) return layeredCollision(layered);
   if (keyOf(cell) === voxelKey) return voxelCollisionBoxes(cell.voxels);
   const [id, meta] = unpack(cell);
   if (id === 64 || id === 71) {

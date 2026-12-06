@@ -1084,9 +1084,10 @@ export function createHoneymoonServer({
         return json(response,200,output);
       }
       if (path==='/api/craft' && method==='POST' && survival.enabled) {
-        const {recipe,station}=await readInput();
+        const {recipe,station,grid}=await readInput();
         if (!presence.onlineProfile(player)) throw new RequestError(409,'not_online');
-        return json(response,200,{inventory:game.craft(player,recipe,station)});
+        const crafted=game.craft(player,recipe,station,grid);
+        return json(response,200,grid===undefined?{inventory:crafted}:crafted);
       }
       if (path === '/api/chat' && method === 'POST') {
         const body = await readInput(MAX_CHAT_BODY);

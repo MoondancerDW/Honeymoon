@@ -102,7 +102,8 @@ test('creative places registered off-map states with normal ownership, and build
   proposal.part.slot = 29;
   const placedCover = await command(a,'place_part',[proposal.x,proposal.y,proposal.z],
     {against:proposal.against, hit, part:proposal.part, orientation:0,creativeItem:cover.key});
-  assert.deepEqual(placedCover.body.changes?.[0].parts,[proposal.part],JSON.stringify(placedCover));
+  assert.deepEqual(placedCover.body.changes?.[0].parts,[{...proposal.part,layer:placedCover.body.worldRevision}],
+    JSON.stringify(placedCover));
   const standing = await place(8,7,'legacy:63:0',{yaw:Math.PI / 2});
   assert.equal(standing.body.changes?.[0].cell,'legacy:63:12',JSON.stringify(standing));
   assert.equal(standing.body.changes?.[0].object.type,'Sign');
