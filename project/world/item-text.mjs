@@ -1,3 +1,5 @@
+import {creativeDefaultNbt,nativeItemText} from './native-item-tooltip.mjs';
+
 export const writableBook='creative:386:0';
 export const writtenBook='creative:387:0';
 export const bookPageLimit=2048;
@@ -9,15 +11,25 @@ export const loreLimit=1500;
 export const bookType=stack=>stack?.key===writableBook ? 'draft' : stack?.key===writtenBook ? 'signed' : null;
 export const itemName=stack=>typeof stack?.nbt?.display?.Name==='string' ? stack.nbt.display.Name : '';
 export const itemLore=stack=>Array.isArray(stack?.nbt?.display?.Lore) ? stack.nbt.display.Lore.filter(value=>typeof value==='string') : [];
+export const itemTextUnapproved=stack=>stack?.nbt?.display?.HoneymoonUnapproved===true;
+export const itemTextOverridden=stack=>stack?.nbt?.display?.HoneymoonTextOverride===true;
 export const bookPages=stack=>Array.isArray(stack?.nbt?.pages) && stack.nbt.pages.length ? stack.nbt.pages : [''];
 
 export function publicItemText(nbt,signedBook=false) {
-  const Name=itemName({nbt}), Lore=itemLore({nbt});
+  const stack={nbt};
+  const Name=itemName(stack), Lore=itemLore(stack);
+  const override=itemTextOverridden(stack), unapproved=itemTextUnapproved(stack);
   const title=signedBook && typeof nbt?.title==='string' ? nbt.title : '';
   const author=signedBook && typeof nbt?.author==='string' ? nbt.author : '';
-  if (!Name && !Lore.length && !title && !author) return undefined;
+  const display={
+    ...((Name || override && typeof nbt.display.Name==='string') && {Name}),
+    ...((Lore.length || override && Array.isArray(nbt.display.Lore)) && {Lore}),
+    ...(override && {HoneymoonTextOverride:true}),
+    ...(unapproved && {HoneymoonUnapproved:true}),
+  };
+  if (!Object.keys(display).length && !title && !author) return undefined;
   return {
-    ...((Name || Lore.length) && {display:{...(Name && {Name}),...(Lore.length && {Lore})}}),
+    ...(Object.keys(display).length && {display}),
     ...(title && {title}),...(author && {author}),
   };
 }
@@ -55,31 +67,51 @@ export function writtenBookInfo(stack) {
   return {title:text(stack.nbt?.title)||'Написанная книга',author:text(stack.nbt?.author)};
 }
 
-export function itemTooltip(stack,label,{withLore=false}={}) {
-  const lines=[label];
-  const author=writtenBookInfo(stack)?.author;
-  if (author) lines.push(`Автор: ${author}`);
-  if (withLore) lines.push(...itemLore(stack).map(plainMinecraftText));
-  return lines.join('\n');
+function effectiveItemText(stack,defaultName,description) {
+  const display=stack?.nbt?.display;
+  const override=itemTextOverridden(stack);
+  const name=override && typeof display?.Name==='string' ? display.Name : itemName(stack) || defaultName;
+  const lore=itemLore(stack);
+  return {name,lore:override && Array.isArray(display?.Lore) ? lore : [...description,...lore]};
+}
+
+export function editableItemText(stack,defaultName='',entry) {
+  const {description}=nativeItemText(stack,entry,defaultName);
+  return effectiveItemText(stack,defaultName,description);
+}
+
+export function itemTooltipParts(stack,defaultName='',{withLore=false,entry}={}) {
+  const metadata=stack ?? (entry && {key:entry.key,nbt:creativeDefaultNbt(entry)});
+  const {description,enchantments}=withLore ? nativeItemText(metadata,entry,defaultName) :
+    {description:[],enchantments:[]};
+  const {name,lore}=effectiveItemText(metadata,defaultName,description);
+  const author=writtenBookInfo(metadata)?.author;
+  const details=author ? [`Автор: ${author}`] : [];
+  return {name,lore:withLore ? lore : [],details,enchantments,unapproved:itemTextUnapproved(metadata)};
+}
+
+export function itemTooltip(stack,label,options) {
+  const {lore,details,enchantments}=itemTooltipParts(stack,label,options);
+  return [label,...lore.map(plainMinecraftText),...details,...enchantments].join('\n');
 }
 
 export const formatColors=['#000000','#0000aa','#00aa00','#00aaaa','#aa0000','#aa00aa','#ffaa00','#aaaaaa',
   '#555555','#5555ff','#55ff55','#55ffff','#ff5555','#ff55ff','#ffff55','#ffffff'];
 
+const formatStyles={k:'obfuscated',l:'bold',m:'strike',n:'underline',o:'italic'};
+
 export function minecraftTextRuns(text) {
   const parts=String(text??'').split(/(§[0-9a-fk-or])/gi);
   const runs=[];
   let style={};
-  for (let i=0;i<parts.length;i++) {
-    const part=parts[i];
-    if (i%2===0) {
+  for (const [index,part] of parts.entries()) {
+    if (index%2===0) {
       if (part) runs.push({text:part,...style});
       continue;
     }
     const code=part[1].toLowerCase();
-    if (/[0-9a-f]/.test(code)) style={color:formatColors[parseInt(code,16)]};
-    else if (code==='r') style={};
-    else style={...style,[{k:'obfuscated',l:'bold',m:'strike',n:'underline',o:'italic'}[code]]:true};
+    if (formatStyles[code]) style={...style,[formatStyles[code]]:true};
+    else style=code==='r' ? {} : {color:formatColors[parseInt(code,16)]};
   }
   return runs;
 }

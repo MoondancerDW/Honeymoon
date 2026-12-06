@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {request as httpRequest} from 'node:http';
-import {mkdtempSync,mkdirSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {mkdtempSync,mkdirSync,readdirSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -709,7 +709,7 @@ test('night vision settings follow the target profile, with a personal switch an
   assert.equal(enabled.revision,3);
 });
 
-test('an administrator can override a natural weather front and all clients reload the same schedule',async t=>{
+test('an administrator can pause natural weather and all clients reload the same schedule',async t=>{
   const {start}=fixture(t);
   let now=100_000;
   let urls=await start({clock:()=>now});
@@ -723,31 +723,39 @@ test('an administrator can override a natural weather front and all clients relo
   assert.deepEqual(await events('weather'),{mode:'clear',dynamic:false,nextChangeAt:null});
   assert.equal(code(await observer('/api/weather',{dynamic:true}),403).error,'admin_required');
   assert.equal(code(await observer('/api/weather',{mode:'snow'}),403).error,'admin_required');
-  assert.equal(code(await observer('/api/time',{frozen:true}),403).error,'admin_required');
-  code(await host('/api/time',{tick:22500,frozen:true}));
+  assert.equal(code(await observer('/api/time',{mode:'frozen'}),403).error,'admin_required');
+  code(await host('/api/time',{tick:22500,mode:'frozen'}));
 
   const enabled=code(await host('/api/weather',{dynamic:true}));
   assert.deepEqual(await events('weather'),enabled);
-  assert.ok(enabled.nextChangeAt>=now+15*60_000 && enabled.nextChangeAt<=now+35*60_000);
-  now=enabled.nextChangeAt;
-  const clouds=await events('weather');
-  assert.equal(clouds.mode,'cloudy');
-  assert.ok(clouds.nextChangeAt>=now+2*60_000 && clouds.nextChangeAt<=now+5*60_000);
-  now+=30_000;
+  assert.deepEqual(enabled,{mode:'clear',dynamic:true,nextChangeAt:null});
+  now+=6*60*60_000;
+  assert.deepEqual(code(await observer('/api/weather')),enabled);
+
+  code(await host('/api/time',{mode:'fast'}));
+  const resumed=await events('weather');
+  assert.equal(resumed.mode,'clear');
+  assert.ok(resumed.nextChangeAt>=now+20*60_000 && resumed.nextChangeAt<=now+300*60_000);
+  now=resumed.nextChangeAt;
+  const rain=await events('weather');
+  assert.equal(rain.mode,'rain');
+  assert.ok(rain.nextChangeAt>=now+20*60_000 && rain.nextChangeAt<=now+40*60_000);
   const manual=code(await host('/api/weather',{mode:'snow'}));
   assert.deepEqual(await events('weather'),manual);
   assert.equal(manual.mode,'snow');
   assert.equal(manual.dynamic,true);
-  assert.ok(manual.nextChangeAt>=now+5*60_000 && manual.nextChangeAt<=now+12*60_000);
-  assert.deepEqual(code(await observer('/api/weather')),manual);
 
+  code(await host('/api/time',{tick:22500,mode:'frozen'}));
+  const paused=await events('weather');
+  assert.deepEqual(paused,{mode:'snow',dynamic:true,nextChangeAt:null});
+  assert.deepEqual(code(await observer('/api/weather')),paused);
   urls=await start({clock:()=>now});
   const reopened=code(await observer('/api/session',{}));
   assert.equal(reopened.weather,'snow');
-  assert.deepEqual(reopened.weatherSettings,manual);
+  assert.deepEqual(reopened.weatherSettings,paused);
   assert.deepEqual(reopened.time,{tick:22500,frozen:true});
   const reconnected=await eventReader(t,urls.public,guest.cookie,'social=1');
-  assert.deepEqual(await reconnected('weather'),manual);
+  assert.deepEqual(await reconnected('weather'),paused);
   const disabled=code(await host('/api/weather',{dynamic:false}));
   assert.deepEqual(disabled,{mode:'snow',dynamic:false,nextChangeAt:null});
   assert.deepEqual(await reconnected('weather'),disabled);
@@ -948,4 +956,157 @@ test('single-player flight survives closing the game and clears on returning to 
   assert.equal(code(await local('/api/flight',{enabled:true,sequence:3})).flight,true);
   code(await local('/api/respawn',{}));
   assert.equal(code(await local('/api/session',{})).flight,false);
+});
+
+test('key bindings belong to the authenticated profile and survive a restart',async t=>{
+  const {start}=fixture(t);
+  let urls=await start();
+  const endpoint='/api/player-controls';
+  const empty={bindings:{}};
+  const owner=await request(urls.owner,'/api/access/owner',{body:{key:secret,profileName:'Local owner'}});
+  code(owner);
+  async function createPlayer(profileName) {
+    const {code:invite}=code(await request(urls.owner,'/api/admin/invites',{body:{kind:'player'},cookie:owner.cookie}));
+    return request(urls.public,'/api/session',{origin:external,body:{invite,profileName}});
+  }
+  const first=await createPlayer('First layout');
+  const second=await createPlayer('Second layout');
+  const member=(player,path,body,origin=external)=>request(urls.public,path,{origin,body,cookie:player.cookie});
+  assert.deepEqual(code(first).controls,empty);
+  assert.deepEqual(code(second).controls,empty);
+  assert.equal(first.json.profile.controls,undefined);
+  assert.equal(code(await request(urls.public,endpoint),401).error,'session_required');
+
+  const saved={bindings:{forward:'Digit0'}};
+  assert.deepEqual(code(await member(first,endpoint,saved)),saved);
+  assert.deepEqual(code(await member(first,endpoint)),saved);
+  assert.deepEqual(code(await member(second,endpoint)),empty);
+  assert.equal(code(await member(first,endpoint,empty,'https://other.example.test'),403).error,'origin_denied');
+  for (const invalid of [
+    {}, {bindings:null}, {bindings:[]}, {bindings:{forward:'Escape'}},
+    {bindings:{forward:'KeyD'}}, {bindings:{unknownAction:'Digit0'}},
+    {bindings:{forward:'Digit0',backward:'Digit0'}}, {...saved,uid:second.json.access.uid},
+  ]) {
+    assert.equal(code(await member(first,endpoint,invalid),400).error,'invalid_key_bindings');
+  }
+  assert.deepEqual(code(await member(first,endpoint)),saved);
+  const renamed=code(await member(first,'/api/profile',{nickname:'Layout still here'}));
+  assert.equal(renamed.nickname,'Layout still here');
+  assert.equal(renamed.controls,undefined);
+
+  urls=await start();
+  const reentered=code(await member(first,'/api/session',{}));
+  assert.equal(reentered.access.uid,first.json.access.uid);
+  assert.deepEqual(reentered.controls,saved);
+  assert.deepEqual(code(await member(second,endpoint)),empty);
+  assert.deepEqual(code(await member(first,endpoint,empty)),empty);
+  assert.deepEqual(code(await member(first,'/api/session',{})).controls,empty);
+});
+test('private messages replay only for participants and social spy is live and device scoped',async t=>{
+  const {start,close,state}=fixture(t);
+  const at=Date.parse('2026-11-17T00:12:00Z');
+  const urls=await start({clock:()=>at});
+  const host=await request(urls.owner,'/api/access/owner',{body:{key:secret,profileName:'Local owner'}});
+  code(host);
+  const owner=(path,body)=>request(urls.owner,path,{body,cookie:host.cookie});
+  const member=(session,path,body)=>request(urls.public,path,{body,origin:external,cookie:session.cookie});
+  async function createMember(profileName,invite={kind:'player'}) {
+    const {code:token}=code(await owner('/api/admin/invites',invite));
+    const session=await request(urls.public,'/api/session',{origin:external,body:{invite:token,profileName}});
+    code(session);
+    return session;
+  }
+  async function connect(session,query='presence=1&social=1') {
+    const stream=await eventReader(t,urls.public,session.cookie,query);
+    if (query.includes('presence=1')) code(await member(session,'/api/presence',{yaw:0,pitch:0,motion:'idle'}));
+    return stream;
+  }
+  async function message(stream) {
+    for (;;) {
+      const entry=await stream('chat');
+      if (entry.kind==='message') return entry;
+    }
+  }
+  const sender=await createMember('Отправитель');
+  const recipient=await createMember('Лунный Ветер');
+  const outsider=await createMember('Наблюдатель');
+  const staff=await createMember('Модератор');
+  const staffUid=staff.json.access.uid;
+  const setRole=role=>owner('/api/admin/profiles/role',{uid:staffUid,role});
+  code(await setRole('admin'));
+  const otherDevice=await createMember('Модератор',{kind:'device',profileUid:staffUid});
+  assert.equal(otherDevice.json.access.uid,staffUid);
+  const senderFeed=await connect(sender), recipientFeed=await connect(recipient);
+  const outsiderFeed=await connect(outsider), staffFeed=await connect(staff), passiveFeed=await connect(otherDevice,'social=1');
+  const send=(session,text,options={})=>member(session,'/api/chat',{text,...options});
+  const id=session=>session.json.profile.id;
+  const select=code(await send(sender,'/m "лунный ветер"'));
+  assert.deepEqual(select,{command:'private-target',result:{id:id(recipient),nickname:'Лунный Ветер'}});
+  assert.equal(code(await send(outsider,'/socialspy'),403).error,'admin_required');
+  assert.equal(code(await send(outsider,'/r а я?'),409).error,'private_no_reply');
+  assert.equal(code(await send(sender,'/msg Отправитель привет'),400).error,'private_self');
+  assert.equal(code(await send(sender,'Чужой внутренний ключ',{channel:'private',recipientId:recipient.json.access.uid}),400).error,
+    'invalid_private_command');
+  assert.equal(code(await send(sender,'Неправильный канал',{recipientId:id(recipient)}),400).error,'invalid_private_command');
+
+  const first=code(await send(sender,'/msg "Лунный Ветер" Первое личное'));
+  assert.deepEqual({channel:first.channel,senderId:first.senderId,recipientId:first.recipientId,recipientNickname:first.recipientNickname,
+    text:first.text},{channel:'private',senderId:id(sender),recipientId:id(recipient),recipientNickname:'Лунный Ветер',text:'Первое личное'});
+  assert.deepEqual(await message(recipientFeed),first);
+  assert.deepEqual(await message(senderFeed),first);
+  const publicBarrier=code(await send(outsider,'Обычное сообщение'));
+  assert.deepEqual(await message(outsiderFeed),publicBarrier);
+  assert.deepEqual(await message(staffFeed),publicBarrier);
+  assert.deepEqual(await message(passiveFeed),publicBarrier);
+
+  assert.deepEqual(code(await send(staff,'/socialspy on')).result,{enabled:true});
+  const reply=code(await send(recipient,'/r В ответ без имени'));
+  assert.equal(reply.recipientId,id(sender));
+  assert.deepEqual(await message(staffFeed),{...reply,spy:true});
+  const direct=code(await send(recipient,'Из поля чата',{channel:'private',recipientId:id(sender),senderId:id(staff)}));
+  assert.equal(direct.senderId,id(recipient));
+  assert.deepEqual(await message(staffFeed),{...direct,spy:true});
+  const afterReply=code(await send(outsider,'Второе обычное'));
+  assert.deepEqual(await message(outsiderFeed),afterReply);
+  assert.deepEqual(await message(passiveFeed),afterReply);
+  assert.equal(code(await send(staff,'/r Следить через ответ нельзя'),409).error,'private_no_reply');
+
+  const participantReplay=await (await connect(sender,'social=1'))('chat-history');
+  assert.deepEqual(participantReplay.entries.filter(entry=>entry.channel==='private').map(entry=>entry.id),
+    [first.id,reply.id,direct.id]);
+  for (const session of [outsider,staff]) {
+    const replay=await (await connect(session,'social=1'))('chat-history');
+    assert.ok(!replay.entries.some(entry=>entry.channel==='private'));
+  }
+
+  assert.deepEqual(code(await send(staff,'/socialspy')).result,{enabled:false});
+  code(await send(sender,'/m Лунный Ветер После отключения'));
+  const afterDisable=code(await send(outsider,'Третье обычное'));
+  assert.deepEqual(await message(staffFeed),afterReply);
+  assert.deepEqual(await message(staffFeed),afterDisable);
+  assert.deepEqual(code(await send(staff,'/socialspy')).result,{enabled:true});
+  code(await setRole('player'));
+  code(await setRole('admin'));
+  const afterDemotion=code(await send(sender,'/r После изменения роли'));
+  const barrier=code(await send(outsider,'Четвёртое обычное'));
+  assert.deepEqual(await message(staffFeed),barrier);
+  assert.equal(afterDemotion.recipientId,id(recipient));
+  code(await send(staff,'/vanish'));
+  assert.equal(code(await send(sender,'/msg Модератор'),404).error,'private_player_missing');
+  assert.equal(code(await send(sender,'Невидимому',{channel:'private',recipientId:id(staff)}),404).error,'private_player_missing');
+
+  code(await send(outsider,'Пятое обычное'));
+  assert.equal(code(await send(outsider,'/m Отправитель Шестое сообщение'),429).error,'chat_rate_limit');
+
+  await close();
+  const directory=join(dirname(state),'chat-logs');
+  const records=readdirSync(directory).flatMap(name=>readFileSync(join(directory,name),'utf8').trimEnd().split('\n'))
+    .map(line=>line.split('\t')).filter(row=>row[1]==='private');
+  assert.deepEqual(records.map(row=>[JSON.parse(row[4]),JSON.parse(row[6]),JSON.parse(row[7]),JSON.parse(row[8])]),[
+    ['Первое личное',id(sender),id(recipient),'Лунный Ветер'],
+    ['В ответ без имени',id(recipient),id(sender),'Отправитель'],
+    ['Из поля чата',id(recipient),id(sender),'Отправитель'],
+    ['После отключения',id(sender),id(recipient),'Лунный Ветер'],
+    ['После изменения роли',id(sender),id(recipient),'Лунный Ветер'],
+  ]);
 });

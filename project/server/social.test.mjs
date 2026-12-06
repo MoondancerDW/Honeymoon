@@ -4,7 +4,7 @@ import {createChat} from './chat.mjs';
 import {createWorldTime} from './world-time.mjs';
 import {openStore} from './store.mjs';
 import {limitChatText} from '../world/chat-text.mjs';
-import {formatClock, tickFromTime} from '../world/world-time.mjs';
+import {clockMode, clockTick, formatClock, tickFromTime} from '../world/world-time.mjs';
 
 test('all 1440 clock minutes round trip and the shared clock freezes, resumes and reloads', () => {
   for (let minutes = 0; minutes < 1440; minutes++) {
@@ -34,35 +34,80 @@ test('all 1440 clock minutes round trip and the shared clock freezes, resumes an
   } finally { store.close(); }
 });
 
-test('weather fronts advance independently of the game clock, with wet and dry cloud phases', () => {
+test('server-wall mode follows local time and simulation honors mode speed and manual edits',()=>{
+  const store=openStore(':memory:');
+  try {
+    let now=new Date(2026,11,6,14,24,0).getTime();
+    const clock=createWorldTime(store,()=>now);
+    now+=60_000;
+    assert.equal(clock.growthTicks(),600);
+    const frozen=clock.set({mode:'frozen'});
+    now+=30_000;
+    assert.deepEqual(clock.snapshot(),frozen);
+    assert.equal(clock.growthTicks(),600);
+    const real=clock.set({mode:'real'});
+    assert.equal(clockMode(real),'real');
+    assert.equal(formatClock(real.tick),'14:25');
+    assert.equal(formatClock(clockTick(real,30_000)),'14:26');
+    now+=60_000;
+    assert.equal(formatClock(clock.snapshot().tick),'14:26');
+    assert.equal(clock.growthTicks(),620);
+    const reopened=createWorldTime(store,()=>now);
+    assert.deepEqual(reopened.snapshot(),clock.snapshot());
+    assert.equal(reopened.growthTicks(),0);
+    const manual=clock.set({tick:tickFromTime('07:05')});
+    assert.equal(clockMode(manual),'fast');
+    assert.equal(formatClock(manual.tick),'07:05');
+    const accelerated=createWorldTime(store,()=>now,()=>0,{growthScale:24});
+    now+=1000;
+    assert.equal(accelerated.growthTicks(),240);
+  } finally {store.close();}
+});
+
+test('natural weather pauses while frozen and uses the remaining budget after changing clock modes',()=>{
   const store=openStore(':memory:');
   try {
     let now=12_000;
-    const minutes=60_000;
-    const wet=createWorldTime(store,()=>now,()=>0);
-    const step=()=>{now=wet.weatherSettings().nextChangeAt;return wet.advanceWeather();};
-    wet.set({tick:18_000,frozen:true});
-    assert.deepEqual(wet.setWeather({dynamic:true}),{mode:'clear',dynamic:true,nextChangeAt:now+15*minutes});
-    assert.equal(wet.advanceWeather(),undefined);
-    assert.deepEqual(step(),{mode:'cloudy',dynamic:true,nextChangeAt:now+2*minutes});
-    assert.deepEqual(step(),{mode:'rain',dynamic:true,nextChangeAt:now+5*minutes});
-    assert.deepEqual(step(),{mode:'cloudy',dynamic:true,nextChangeAt:now+minutes});
-    assert.deepEqual(step(),{mode:'clear',dynamic:true,nextChangeAt:now+15*minutes});
-    assert.equal(wet.snapshot().tick,18_000);
+    const minute=60_000;
+    const clock=createWorldTime(store,()=>now,()=>0);
+    assert.deepEqual(clock.setWeather({dynamic:true}),{mode:'clear',dynamic:true,nextChangeAt:now+20*minute});
+    now+=5*minute;
+    clock.set({mode:'frozen'});
+    assert.deepEqual(clock.weatherSettings(),{mode:'clear',dynamic:true,nextChangeAt:null});
+    now+=60*minute;
+    assert.equal(clock.advanceWeather(),undefined);
+    clock.set({mode:'real'});
+    assert.deepEqual(clock.weatherSettings(),{mode:'clear',dynamic:true,nextChangeAt:now+450*minute});
+    now=clock.weatherSettings().nextChangeAt;
+    assert.deepEqual(clock.advanceWeather(),{mode:'rain',dynamic:true,nextChangeAt:now+600*minute});
+    clock.set({mode:'fast'});
+    now+=10*minute;
+    clock.checkpoint();
+    const reopened=createWorldTime(store,()=>now,()=>0);
+    assert.deepEqual(reopened.weatherSettings(),{mode:'rain',dynamic:true,nextChangeAt:now+10*minute});
+    now=reopened.weatherSettings().nextChangeAt;
+    assert.deepEqual(reopened.advanceWeather(),{mode:'clear',dynamic:true,nextChangeAt:now+20*minute});
+    assert.deepEqual(reopened.setWeather({mode:'snow',dynamic:false}),{mode:'snow',dynamic:false,nextChangeAt:null});
+    assert.throws(()=>reopened.setWeather({mode:'wind'}),{code:'invalid_weather'});
+    assert.throws(()=>reopened.set({mode:'real',tick:12_000}),{code:'invalid_world_time'});
+  } finally {store.close();}
+});
 
-    const dry=createWorldTime(store,()=>now,()=>.9);
-    assert.deepEqual(dry.weatherSettings(),wet.weatherSettings());
-    now=dry.weatherSettings().nextChangeAt;
-    assert.equal(dry.advanceWeather().mode,'cloudy');
-    now=dry.weatherSettings().nextChangeAt;
-    assert.equal(dry.advanceWeather().mode,'clear');
-    assert.deepEqual(dry.setWeather({mode:'snow',dynamic:false}),{mode:'snow',dynamic:false,nextChangeAt:null});
-    now+=60*minutes;
-    assert.equal(dry.advanceWeather(),undefined);
-    assert.equal(createWorldTime(store,()=>now).weather(),'snow');
-    assert.throws(()=>dry.setWeather({mode:'wind'}),{code:'invalid_weather'});
-    assert.throws(()=>dry.setWeather({dynamic:'false'}),{code:'invalid_weather'});
-  } finally { store.close(); }
+test('legacy weather deadlines become a paused simulation budget',()=>{
+  const store=openStore(':memory:');
+  try {
+    let now=120_000;
+    store.putState('world-time','','clock',1,{tick:9_000,frozen:true});
+    store.putState('world-time','','weather',2,{mode:'rain',dynamic:true,phase:'rain',nextChangeAt:now+60_000});
+    const clock=createWorldTime(store,()=>now,()=>.5);
+    assert.equal(clock.weatherSettings().nextChangeAt,null);
+    now+=600_000;
+    assert.equal(clock.advanceWeather(),undefined);
+    clock.set({mode:'fast'});
+    assert.equal(clock.weatherSettings().nextChangeAt,now+60_000);
+    now+=60_000;
+    assert.equal(clock.advanceWeather().mode,'clear');
+  } finally {store.close();}
 });
 
 test('chat preserves ordering and four-hour history, announces player status and bounds spam', () => {

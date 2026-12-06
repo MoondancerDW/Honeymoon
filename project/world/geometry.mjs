@@ -12,6 +12,7 @@ import {railShape} from './rail-models.mjs';
 import {creativeBlock} from './creative-blocks.mjs';
 import {carpentryModel} from './carpentry-model.mjs';
 import {flowerPot,pottedPlantKey,releasedPlantInPot} from './decorative-blocks.mjs';
+import {harvestCrops,orchardFruit,plantSapling} from './plant-life.mjs';
 import {isChiselStair} from './placement-heading.mjs';
 import {isCandle,isTwilightCritter} from './placement-lighting.mjs';
 import {mailboxKey} from './mailbox.mjs';
@@ -1052,7 +1053,7 @@ function specialShape(id, meta, cell, neighbors) {
   if (cropStorageTiles[id] !== undefined) return uniform(cropStorageTiles[id]);
   if (id === 3999) return uniform(3617 + meta);
   if (wildCropTiles[id] !== undefined) return cross(wildCropTiles[id], 1, undefined, .05);
-  if (saplingTiles[id] !== undefined) return cross(saplingTiles[id], 1, undefined, .05);
+  if (saplingTiles[id] !== undefined) return cross(saplingTiles[id], meta&8 ? 1 : .73, undefined, .05);
   if (id === 3968 || fruitTiles[id] !== undefined) {
     const stage = meta >= 7 && meta <= 8 ? 2 : meta >= 4 && meta <= 6 ? 1 : 0;
     // HarvestCraft cinnamon is solid. The hanging fruit use the original crossed squares.
@@ -1064,6 +1065,19 @@ function specialShape(id, meta, cell, neighbors) {
   if (id === 162 && meta === 1) return uniform(3653);
   if (id === 701 && meta === 1) return uniform(topSides(3654, 3655));
   if (id === 3943) return meta < 4 ? uniform(topSides(3645 + meta, 3641 + meta, 3649 + meta)) : uniform(3641);
+  if (harvestCrops.has(id) || orchardFruit.has(id)) {
+    const age=Math.min(meta,7), tile=creativeBlock(id,age)?.[0][4]??creativeBlock(id,0)?.[0][4];
+    if (tile!==undefined) return cross(tile,orchardFruit.has(id)?1:.28+age*.08,undefined,.05);
+  }
+  if (id === 246) {
+    const age=Math.min(meta,5);
+    return cross(creativeBlock(id,age)?.[0][4]??320,.3+age*.11,undefined,.05);
+  }
+  const sapling=plantSapling(id,meta);
+  if (sapling) {
+    const tile=creativeBlock(id,sapling.variant)?.[0][4];
+    if (tile!==undefined) return cross(tile,sapling.ready?.95:.68,undefined,.05);
+  }
   if (id === 241) return cross(creativeBlock(id, meta)?.[0][4] ?? 4161, meta === 0 ? .625 : 1);
   if (id === 242) return uniform(tiles.redPowerWorld + 32 + meta);
   if (id === 243) return uniform(tiles.redPowerWorld + 49, { tint: WARM_LEAVES });
@@ -1211,7 +1225,7 @@ function releasedShape(id,meta,neighbors) {
         id===type.woodSlab?wood:{tint:0xfff5e4})];
     }
     case type.doubleQuartzSlab: return uniform(22,{tint:0xfff5e4});
-    case type.sapling: return cross(meta&1?15:30,.8,meta&1?0x699a48:0x96a953);
+    case type.sapling: return cross(meta&1?15:30,meta&8?.9:.62,meta&1?0x699a48:0x96a953);
     case type.redSand: return uniform(18,{tint:0xdd955f});
     case type.flower: {
       const [tile,tint]=releaseFlowers[meta]??releaseFlowers[0];
@@ -1256,9 +1270,21 @@ function vanillaShape(id, meta, neighbors) {
   if (stairTiles(id) !== undefined) return stairs(id, meta, neighbors);
   if (TERRAIN[id] !== undefined) return uniform(TERRAIN[id]);
   if (plants[id] !== undefined) {
-    const tile = id === 31 ? [55, 39, 56][meta] ?? 39 : id === 59 ? 88 + (meta & 7)
-      : id === 6 ? [15, 63, 79, 30][meta & 3] : plants[id];
-    return cross(tile, id === 30 ? 1 : 0.84, id === 31 ? WARM_GRASS : undefined);
+    if (id===6) {
+      const tile=[15,63,79,30,30,15][meta&7]??15;
+      const tint=[undefined,undefined,undefined,undefined,0x96a953,0x699a48][meta&7];
+      return cross(tile,meta&8?.9:.62,tint);
+    }
+    const age=meta&7;
+    if (id===104||id===105) return cross(111,.125+age/8,age*32<<16|(255-age*8)<<8|age*4,.08);
+    if (id===59||id===141||id===142||id===115) {
+      const stage=id===115?Math.min(meta,3):age;
+      const tile=creativeBlock(id,stage)?.[0][4]??plants[id];
+      return cross(tile,.27+stage*(id===115?.16:.085),undefined,.06);
+    }
+    const tile=id===31?[55,39,56][meta]??39:plants[id];
+    const height=id===30?1:id===39||id===40?meta&1?.85:.6:.84;
+    return cross(tile,height,id===31?WARM_GRASS:undefined);
   }
   switch (id) {
     case 51: {

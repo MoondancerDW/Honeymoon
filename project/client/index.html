@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#141f25">
   <meta name="apple-mobile-web-app-title" content="Lilium Moonlight">
-  <meta name="honeymoon-build" content="42">
+  <meta name="honeymoon-build" content="43">
   <link rel="icon" type="image/png" href="/honeymoon-icon-192.png">
   <link rel="apple-touch-icon" href="/honeymoon-icon-192.png">
   <link rel="manifest" href="/honeymoon.webmanifest">
@@ -115,6 +115,7 @@
     <header class="top">
       <div class="tools">
         <button id="clock-toggle" type="button" aria-label="Игровое время (L)" disabled>12:00</button>
+        <span id="watch-mode" role="status" hidden>Просмотр истории</span>
       </div>
       <aside id="connection-metrics" aria-label="Производительность и задержка">
         <span id="connection-fps" title="Отрисованных кадров в секунду">— FPS</span>
@@ -161,18 +162,44 @@
           <div class="pause-content">
             <div id="pause-home">
               <div class="pause-destinations">
-                <button type="button" data-pause-section="settings" aria-controls="pause-settings">Настройки</button>
+                <button id="settings-toggle" type="button" data-pause-section="settings" aria-controls="pause-settings">Настройки</button>
                 <button type="button" data-pause-section="profile" aria-controls="pause-profile">Профиль</button>
                 <button type="button" data-pause-section="world" aria-controls="pause-world">Мир</button>
               </div>
               <div class="pause-actions">
                 <button id="inventory-toggle" type="button" aria-haspopup="dialog" aria-controls="creative-menu" aria-keyshortcuts="J" disabled>Инвентарь</button>
+                <button id="held-item-edit" type="button" aria-haspopup="dialog" aria-controls="item-document" disabled>Изменить название и описание</button>
                 <button id="creative-toggle" type="button" aria-haspopup="dialog" aria-controls="creative-menu" aria-keyshortcuts="I" disabled>Предметы</button>
                 <button id="altitude-map" type="button" hidden>Карта</button>
                 <button id="pause-skin" type="button" disabled>Сменить скин</button>
                 <button id="craft-toggle" type="button" aria-controls="craft-menu" hidden>Изготовить</button>
                 <button id="admin-toggle" type="button" aria-haspopup="dialog" aria-controls="admin-menu" hidden>Администрирование</button>
               </div>
+              <details id="pause-command-guide">
+                <summary>Команды чата</summary>
+                <dl>
+                  <dt><code>/m Ник сообщение</code><br><code>/msg Ник сообщение</code></dt>
+                  <dd>Отправить личное сообщение. Команда с одним именем выбирает адресата. Имя с пробелами можно заключить в кавычки.</dd>
+                  <dt><code>/r сообщение</code></dt>
+                  <dd>Ответить последнему собеседнику. Нажатие на ник в личном сообщении открывает ответ этому игроку.</dd>
+                </dl>
+                <section id="admin-chat-command-guide" data-admin-control-hint hidden>
+                  <h3>Для администраторов</h3>
+                  <dl>
+                    <dt><code>/socialspy</code></dt><dd>Переключить показ личных сообщений игроков. Добавьте <code>on</code> или <code>off</code> для явного выбора.</dd>
+                    <dt><code>/tp Ник</code><br><code>/tp Ник1 Ник2</code></dt><dd>Переместиться к игроку или переместить первого ко второму. Имя с пробелами можно заключить в кавычки.</dd>
+                    <dt><code>/vanish [Ник]</code><br><code>/creative [Ник]</code></dt><dd>Переключить режим наблюдателя или креатив себе либо указанному игроку.</dd>
+                    <dt><code>/time 8</code><br><code>/time stop</code><br><code>/time go</code></dt><dd>Установить час, заморозить или запустить время. Команда без часа ставит полдень.</dd>
+                    <dt><code>/weather</code></dt><dd>Переключить погоду. Можно указать <code>clear</code>, <code>rain</code>, <code>cloud</code> или <code>snow</code>.</dd>
+                    <dt><code>/approve</code></dt><dd>Одобрить текст предмета в основной руке.</dd>
+                    <dt><code>/history X Y Z</code></dt><dd>Показать журнал ячейки по координатам.</dd>
+                    <dt><code>/watch</code><br><code>/watch export</code></dt><dd>Переключить просмотр журнала по прицелу или выгрузить его в файл.</dd>
+                    <dt><code>/backup</code><br><code>/backups [страница]</code><br><code>/restore файл</code></dt><dd>Сохранить копию мира, показать список копий или восстановить мир. Восстановление доступно владельцу.</dd>
+                    <dt><code>//set блок</code><br><code>//replace блок блок</code></dt><dd>Заполнить выделенную область или заменить в ней блоки через WorldEdit.</dd>
+                    <dt><code>//copy</code><br><code>//paste</code></dt><dd>Скопировать выделенную область или вставить её в текущую позицию.</dd>
+                  </dl>
+                </section>
+              </details>
             </div>
             <div id="pause-profile" hidden>
               <p class="pause-profile-note">Ник и скин сохранятся при возвращении в игру.</p>
@@ -199,6 +226,7 @@
                 <button id="pause-graphics-tab" type="button" role="tab" data-pause-tab="graphics" aria-controls="pause-graphics" aria-selected="true">Графика</button>
                 <button id="pause-audio-tab" type="button" role="tab" data-pause-tab="audio" aria-controls="pause-audio" aria-selected="false" tabindex="-1">Звук</button>
                 <button id="pause-controls-tab" type="button" role="tab" data-pause-tab="controls" aria-controls="pause-controls" aria-selected="false" tabindex="-1">Управление</button>
+                <button id="pause-interface-tab" type="button" role="tab" data-pause-tab="interface" aria-controls="pause-interface" aria-selected="false" tabindex="-1">Интерфейс</button>
               </div>
               <section id="pause-graphics" role="tabpanel" aria-labelledby="pause-graphics-tab">
                 <div class="pause-settings-list">
@@ -225,13 +253,27 @@
                   </div>
                 </div>
               </section>
-              <section id="pause-controls" role="tabpanel" aria-labelledby="pause-controls-tab" hidden>
+              <section id="pause-interface" role="tabpanel" aria-labelledby="pause-interface-tab" hidden>
                 <div class="pause-settings-list">
                   <label class="pause-setting"><span>Показывать координаты</span><input id="show-coordinates" type="checkbox"></label>
                   <label class="pause-setting"><span>Показывать FPS и пинг</span><input id="show-metrics" type="checkbox"></label>
                 </div>
+              </section>
+              <section id="pause-controls" role="tabpanel" aria-labelledby="pause-controls-tab" hidden>
+                <div id="key-bindings">
+                  <div class="key-bindings-toolbar">
+                    <button id="reset-key-bindings" type="button" disabled>Сбросить все клавиши</button>
+                    <p id="key-binding-status" role="status">Загружаем раскладку профиля…</p>
+                    <div class="key-binding-capture-panel" hidden>
+                      <button id="key-binding-capture" type="button">Нажмите клавишу или кликните здесь</button>
+                      <button id="swap-key-binding" type="button" hidden>Поменять местами</button>
+                      <button id="cancel-key-binding" type="button">Отмена</button>
+                    </div>
+                  </div>
+                  <div id="key-binding-list"></div>
+                </div>
                 <details id="keys">
-                  <summary>Все команды управления</summary>
+                  <summary>Справка по управлению</summary>
                   <section class="touch-guide" aria-label="Сенсорное управление">
                     <h2>На экране</h2>
                     <dl>
@@ -245,7 +287,7 @@
                       <dt>Строительство</dt><dd>Открыть кнопки установки и копирования блока.</dd>
                       <dt>Панель предметов / ячейка</dt><dd>Развернуть или свернуть панель, выбрать предмет нажатием на ячейку</dd>
                       <dt>Стрелки рядом с чатом</dt><dd>Поменять местами предметы в руках у единорогов и аликорнов.</dd>
-                      <dt>Камера</dt><dd>Переключить вид, как клавишей F5.</dd>
+                      <dt>Камера</dt><dd>Переключить вид.</dd>
                       <dt>Чат / Меню / На весь экран</dt><dd>Открыть чат, главное меню или полноэкранный режим</dd>
                       <dt>Ещё</dt><dd>Другое действие, сесть или встать, свободный обзор, инвентарь, предметы, часы, выбросить, резец, размер резца, поворот, приветствие и танец</dd>
                       <dt data-admin-control-hint hidden>Телепорт / Наблюдатель</dt><dd data-admin-control-hint hidden>Ввести координаты или переключить режим наблюдателя из меню «Ещё»</dd>
@@ -253,29 +295,29 @@
                   </section>
                   <h2>Клавиатура и мышь</h2>
                   <dl>
-                    <dt>WASD / стрелки</dt><dd>Движение</dd>
+                    <dt data-binding-guide="forward left backward right">WASD / стрелки</dt><dd>Движение</dd>
                     <dt>Мышь</dt><dd>Повернуть камеру</dd>
-                    <dt>Пробел</dt><dd>Прыжок или подъём в полёте. Для усиленного прыжка удерживайте пробел ещё 0,1 с после вершины. Повторное нажатие прерывает планирование.</dd>
-                    <dt>Ctrl / C</dt><dd>Спуститься в полёте</dd>
-                    <dt>Shift</dt><dd>Ускориться</dd>
-                    <dt>H / Shift+H</dt><dd>Автодвижение / автоспринт. H или ручное движение отключают режим.</dd>
-                    <dt>F</dt><dd>Полёт крылатых пони или в креативе</dd>
-                    <dt>M</dt><dd>Магический телепорт по прицелу за единорога или аликорна</dd>
-                    <dt>C / V / X</dt><dd>Присесть или подобрать предмет / ползти / сесть или встать</dd>
-                    <dt>F5 или Y / U</dt><dd>Сменить вид / свободный обзор</dd>
-                    <dt>ЛКМ / ПКМ</dt><dd>Ударить или сломать / поставить. Удерживайте ЛКМ для повторных ударов.</dd>
-                    <dt>СКМ / O</dt><dd>Копировать блок</dd>
-                    <dt>R</dt><dd>Перебрать положение блока при установке</dd>
-                    <dt>K / Shift+K</dt><dd>Резец / размер резца</dd>
-                    <dt>E / Shift+E</dt><dd>Действие / альтернативное действие</dd>
-                    <dt>Q / Ctrl+Q</dt><dd>Выбросить один предмет / всю стопку</dd>
-                    <dt>N</dt><dd>Поменять предметы в руках у единорогов и аликорнов</dd>
-                    <dt>1–9 / колесо</dt><dd>Выбрать ячейку</dd>
-                    <dt>I / J</dt><dd>Предметы / инвентарь</dd>
-                    <dt>B / Z</dt><dd>Помахать копытом / танцевать</dd>
-                    <dt>T / Enter</dt><dd>Открыть чат в игре</dd>
-                    <dt>Tab</dt><dd>Показать список игроков, пока клавиша нажата</dd>
-                    <dt data-admin-control-hint hidden>G / L / P</dt><dd data-admin-control-hint hidden>Телепорт / настройка игрового времени / режим наблюдателя</dd>
+                    <dt data-binding-guide="jump">Пробел</dt><dd>Прыжок или подъём в полёте. Для усиленного прыжка удерживайте кнопку ещё 0,1 с после вершины. Повторное нажатие прерывает планирование.</dd>
+                    <dt data-binding-guide="descend crouch">Ctrl / C</dt><dd>Спуститься в полёте</dd>
+                    <dt data-binding-guide="sprint">Shift</dt><dd>Ускориться</dd>
+                    <dt data-binding-guide="autoMove" data-binding-modifier="Shift">H / Shift+H</dt><dd>Автодвижение / автоспринт. Повторное нажатие или ручное движение выключает режим.</dd>
+                    <dt data-binding-guide="flight">F</dt><dd>Полёт крылатых пони или в креативе</dd>
+                    <dt data-binding-guide="teleportAbility">M</dt><dd>Магический телепорт по прицелу за единорога или аликорна</dd>
+                    <dt data-binding-guide="crouch crawl sit">C / V / X</dt><dd>Присесть или подобрать предмет / ползти / сесть или встать</dd>
+                    <dt data-binding-guide="perspective orbit">F5 или Y / U</dt><dd>Сменить вид / свободный обзор</dd>
+                    <dt data-binding-guide="attack place">ЛКМ / ПКМ</dt><dd>Ударить или сломать / поставить. Кнопку атаки можно удерживать.</dd>
+                    <dt data-binding-guide="copy">СКМ / O</dt><dd>Копировать блок</dd>
+                    <dt data-binding-guide="rotate">R</dt><dd>Перебрать положение блока при установке</dd>
+                    <dt data-binding-guide="chisel" data-binding-modifier="Shift">K / Shift+K</dt><dd>Резец / формы или размер резца</dd>
+                    <dt data-binding-guide="interact" data-binding-modifier="Shift">E / Shift+E</dt><dd>Действие / альтернативное действие</dd>
+                    <dt data-binding-guide="drop" data-binding-modifier="Ctrl">Q / Ctrl+Q</dt><dd>Выбросить один предмет / всю стопку</dd>
+                    <dt data-binding-guide="swapHands">N</dt><dd>Поменять предметы в руках у единорогов и аликорнов</dd>
+                    <dt data-binding-guide="hotbar1 hotbar2 hotbar3 hotbar4 hotbar5 hotbar6 hotbar7 hotbar8 hotbar9" data-binding-suffix="колесо">1–9 / колесо</dt><dd>Выбрать ячейку</dd>
+                    <dt data-binding-guide="catalog inventory">I / J</dt><dd>Предметы / инвентарь</dd>
+                    <dt data-binding-guide="wave dance">B / Z</dt><dd>Помахать копытом / танцевать</dd>
+                    <dt data-binding-guide="chat">T / Enter</dt><dd>Открыть чат в игре</dd>
+                    <dt data-binding-guide="players">Tab</dt><dd>Показать список игроков, пока кнопка нажата</dd>
+                    <dt data-admin-control-hint data-binding-guide="teleport clock spectator" hidden>G / L / P</dt><dd data-admin-control-hint hidden>Телепорт / настройка игрового времени / режим наблюдателя</dd>
                     <dt>Esc / Enter</dt><dd>Открыть или закрыть меню, вернуться к игре</dd>
                   </dl>
                   <h2>Инвентарь и карта</h2>
@@ -288,15 +330,6 @@
                     <dt>Колесо / двойной клик</dt><dd>Изменить масштаб карты</dd>
                     <dt>+ / − / 0</dt><dd>Приблизить, отдалить или показать всю карту. На телефоне масштаб меняется двумя пальцами.</dd>
                   </dl>
-                  <section data-admin-control-hint hidden>
-                    <h2>Команды в чате</h2>
-                    <dl>
-                      <dt><code>/tp Ник</code><br><code>/tp Ник1 Ник2</code></dt><dd>Переместиться к игроку или переместить первого ко второму. Подходит ник и имя профиля. Имя с пробелами можно взять в кавычки.</dd>
-                      <dt><code>/vanish</code><br><code>/creative</code></dt><dd>Переключить режим наблюдателя или креатив. После команды можно указать имя другого игрока.</dd>
-                      <dt><code>/time 8</code><br><code>/time stop</code><br><code>/time go</code></dt><dd>Установить час, заморозить или запустить время. Команда без часа ставит полдень.</dd>
-                      <dt><code>/weather</code></dt><dd>Следующая погода. Чтобы выбрать конкретную, добавьте <code>clear</code>, <code>rain</code>, <code>cloud</code> или <code>snow</code>.</dd>
-                    </dl>
-                  </section>
                   <div class="context-keys">
                     <span id="micro-hint" hidden>ПКМ — поставить деталь · R — выбрать позицию · E — действие</span>
                     <span id="chisel-hint" role="status" hidden>Резец · удерживайте Shift+K для выбора формы</span>
@@ -338,7 +371,7 @@
           </table>
         </div>
       </section>
-      <aside id="pause-commands" aria-label="Команды управления"></aside>
+      <aside id="pause-commands" aria-label="Справка по командам"></aside>
     </section>
     <span id="selected" class="target-tag"><span id="selected-label"></span><span id="selected-details" hidden></span><small id="selected-action" hidden></small><small id="selected-id" hidden></small></span>
     <span id="auto-move-status" role="status" hidden></span>
@@ -364,12 +397,17 @@
         <button id="chat-send" type="submit" aria-label="Отправить" title="Отправить">➤</button>
       </form>
     </section>
-    <form id="clock-form" class="social-panel" hidden>
-      <label for="clock-input">Время в мире</label>
+    <form id="clock-form" class="social-panel" aria-label="Время в мире" hidden>
+      <div class="clock-modes" role="group" aria-label="Ход времени">
+        <button type="button" data-clock-mode="fast" aria-pressed="true" title="Сутки за 48 минут">Быстрое время</button>
+        <button type="button" data-clock-mode="frozen" aria-pressed="false">Остановить время</button>
+        <button type="button" data-clock-mode="real" aria-pressed="false" title="Часы сервера">Реальное время</button>
+      </div>
+      <output id="clock-mode-time" aria-label="Текущее время" aria-live="off">12:00</output>
+      <label for="clock-input">Установить время</label>
       <input id="clock-input" type="time" required>
-      <label><input id="clock-frozen" type="checkbox"> Заморозить</label>
       <label><input id="clock-dynamic-weather" type="checkbox"> Динамическая погода</label>
-      <div><button type="submit">Применить</button> <button id="clock-close" type="button">Закрыть</button></div>
+      <div><button id="clock-submit" type="submit">Применить</button> <button id="clock-close" type="button">Закрыть</button></div>
     </form>
     <form id="teleport-form" class="social-panel" aria-label="Телепорт по координатам" hidden>
       <div class="teleport-coordinates">
@@ -472,6 +510,10 @@
           <label>Описание <textarea id="item-lore" rows="7" spellcheck="false"></textarea></label>
           <div id="item-format" role="group" aria-label="Цвет и стиль текста"></div>
           <pre id="item-text-preview" aria-label="Предпросмотр"></pre>
+          <div id="item-text-enchantments" hidden>
+            <strong>Зачарования</strong>
+            <ul></ul>
+          </div>
         </div>
         <div id="book-details" hidden>
           <div id="book-author"></div>
@@ -485,7 +527,7 @@
         </div>
         <div id="item-document-error" role="status"></div>
         <div class="document-actions">
-          <button id="item-clear-text" type="button">Очистить</button>
+          <button id="item-clear-text" type="button">Очистить поля</button>
           <button id="item-document-submit" type="submit">Сохранить</button>
           <button id="item-document-close" type="button">Закрыть</button>
         </div>

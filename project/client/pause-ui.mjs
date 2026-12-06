@@ -14,8 +14,8 @@ export function createPauseMenu(game, touchMode) {
   const home = byId('pause-home');
   const content = menu.querySelector('.pause-content');
   const footer = menu.querySelector('.pause-footer');
-  const guide = byId('keys');
-  const guideParent = guide.parentElement;
+  const commandGuide = byId('pause-command-guide');
+  const commandGuideHome = commandGuide.parentElement;
   const commands = byId('pause-commands');
   const wideLayout = matchMedia('(min-width: 65rem) and (min-height: 35rem)');
   const sections = [...home.querySelectorAll('[data-pause-section]')].map(button => ({
@@ -26,8 +26,8 @@ export function createPauseMenu(game, touchMode) {
 
   function layout() {
     const docked = !menu.hidden && wideLayout.matches;
-    const parent = docked ? commands : guideParent;
-    if (guide.parentElement !== parent) parent.append(guide);
+    const parent = docked ? commands : commandGuideHome;
+    if (commandGuide.parentElement !== parent) parent.append(commandGuide);
     setSocialDock?.(docked);
   }
 
@@ -95,6 +95,7 @@ export function createPauseMenu(game, touchMode) {
       start.insertBefore(profile, play);
       start.insertBefore(entryWorld,byId('entry-help'));
       menu.hidden = true;
+      commandGuide.open = false;
       start.hidden = false;
       layout();
       watchingClose?.destroy();
@@ -102,6 +103,9 @@ export function createPauseMenu(game, touchMode) {
     }
   }
 
+  commandGuide.querySelector('summary').addEventListener('keydown', event => {
+    if (event.code === 'Enter') event.stopPropagation();
+  });
   back.addEventListener('click', () => openSection(null));
   wideLayout.addEventListener('change',layout);
   for (const page of sections) page.button.addEventListener('click', () => openSection(page));

@@ -17,7 +17,7 @@ const nearest = (point,rows,max,location=row=>row.position) => {
   }
   return best;
 };
-const initial = npc => ({position:npc.position,yaw:npc.yaw,headYaw:npc.headYaw??0,pitch:npc.pitch,health:npc.health,moving:false,
+const initial = npc => ({position:npc.position,yaw:npc.yaw,headYaw:npc.headYaw??0,pitch:npc.pitch,health:npc.initialHealth??npc.health,moving:false,
   step:0,wanderAt:0,lastAttack:0,target:null,haltUntil:0,animation:npc.animation});
 const round = number => Math.round(number*100)/100;
 function leaveIdle(current) {
@@ -53,6 +53,7 @@ export function createNpcActors({definitions,shared,walk,visibility,damagePlayer
       current.moving?'walk':npcAnimations.includes(current.animation)?current.animation:'idle';
     return {id,name,title,position,yaw:round(current.yaw),headYaw:round(current.headYaw),pitch:round(current.pitch??0),
       spinSpeed:current.spinAt===undefined?null:npcSpinSpeed(npc.spinSpeed),model,scale,texture,cloak,showName,
+      ...(npc.ambient && {ambient:true}),
       ...(showNameWhenAttacking && {showNameWhenAttacking}),
       animation,moving:current.moving,health:current.health,maxHealth:npc.health,equipment,held,item,
       revision:npc.revision??0,

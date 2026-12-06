@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import {request as httpRequest} from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,6 +12,8 @@ import { altitudeFiles } from '../client/altitude-assets.mjs';
 import { loadBase } from './base.mjs';
 import { backupState } from './backup.mjs';
 import { createHoneymoonServer } from './index.mjs';
+import {openStore} from './store.mjs';
+import {itemTextUnapproved,stackRevision} from '../world/item-text.mjs';
 
 const work = fileURLToPath(new URL('../work/', import.meta.url));
 const stateFile = 'test.sqlite';
@@ -29,6 +32,7 @@ function makeWorkspace() {
 function writeFixture(directory, { hash = 'original', reorder = false, block = 'legacy:1:0', buildCell = 'air', chunkPalettes = false } = {}) {
   const palette = reorder ? ['air', 'legacy:4:0', 'legacy:1:0'] : ['air', 'legacy:1:0', 'legacy:4:0'];
   palette.push('legacy:219:0');
+  for (const key of [block,buildCell]) if (!palette.includes(key)) palette.push(key);
   const manifest = {
     schemaVersion: 1, importVersion: 1, contentHash: hash,
     bounds: { minX: 0, maxX: 15, minY: 0, maxY: 15, minZ: 0, maxZ: 15 },
@@ -331,6 +335,129 @@ test('only an administrator can retrieve exact cell history through HTTP or chat
   assert.equal(audit.data.entries[0].item.count,1);
   assert.match(audit.data.entries[0].player.uid,/^[a-f\d-]{36}$/u);
   assert.deepEqual((await request(app,'/api/chat',chat)).data,{command:'history',result:audit.data});
+});
+
+test('approve checks the authenticated administrator and approves only the main-hand item',async t=>{
+  const directory=makeWorkspace();
+  const key='private-test-item-approval';
+  const app=await start(writeFixture(directory),':memory:',{npcAdminKey:key,initialMode:'creative'});
+  t.after(async()=>{await app.close();rmSync(directory,{recursive:true,force:true});});
+  const {cookie}=await request(app,'/api/session',{payload:{}});
+  const chat=text=>request(app,'/api/chat',{cookie,payload:{text,channel:'global'}});
+  let sequence=0;
+  async function edit(type,fields) {
+    const payload={type,requestId:'approve-http-'+ ++sequence,...fields};
+    const result=await request(app,'/api/action',{cookie,payload});
+    assert.equal(result.status,200,JSON.stringify(result.data));
+    return result.data.inventory;
+  }
+
+  assert.equal((await chat('/approve')).data.error,'admin_required');
+  let inventory=await edit('inventory_give',{slot:0,key:'legacy:1:0'});
+  inventory=await edit('inventory_annotate',{slot:0,expected:stackRevision(inventory.slots[0]),
+    name:'§bНовый камень',lore:[],role:'admin',HoneymoonUnapproved:false});
+  assert.equal(itemTextUnapproved(inventory.slots[0]),true);
+
+  const elevated=await request(app,'/api/npcs/admin',{cookie,payload:{key}});
+  assert.equal(elevated.status,200);
+  assert.equal((await chat('/approve now')).data.error,'invalid_admin_command');
+  await edit('inventory_select',{slot:1});
+  assert.equal((await chat('/approve')).data.error,'empty_inventory_slot');
+  await edit('inventory_select',{slot:0});
+  assert.equal((await chat('/watch')).data.result.enabled,true);
+  assert.equal((await chat('/approve')).data.error,'watch_active');
+  assert.equal((await chat('/watch')).data.result.enabled,false);
+  const approved=await chat('/approve');
+  assert.equal(approved.status,200);
+  assert.equal(approved.data.command,'approve');
+  assert.equal(approved.data.result.changed,true);
+  const stack=approved.data.result.inventory.slots[0];
+  assert.equal(itemTextUnapproved(stack),false);
+  assert.equal(stack.nbt.display.Name,'§bНовый камень');
+  assert.deepEqual(stack.nbt.display.Lore,[]);
+  assert.equal((await chat('/approve')).data.result.changed,false);
+});
+
+test('watch reads both chest halves, checks aim and placement destinations, and blocks world changes',async t=>{
+  const directory=makeWorkspace();
+  const state=join(directory,stateFile);
+  const chest='legacy:54:0';
+  const base=writeFixture(directory,{block:chest,buildCell:chest});
+  const editTime=Date.now();
+  const positions=[[8,1,10],[9,1,10]];
+  const history=positions.map((position,index)=>({position,event:{kind:'deposit',player:{uid:'player',name:'Лилия'},
+    item:{key:'creative:387:0',name:`Книга ${index+1}`,count:1,nbt:{pages:['Рукопись']}}}}));
+  const seed=openStore(state);
+  seed.atomic(()=>{
+    for (const {position,event} of history) seed.audit.record(position,editTime,event);
+    seed.audit.record([8,1,9],editTime,{kind:'break',player:{uid:'player',name:'Лилия'},
+      item:{key:'legacy:4:0',name:'Булыжник',count:1},element:'microblock',part:{slot:2,shape:1,material:4}});
+  });
+  seed.close();
+  const key='private-test-watch-admin';
+  const app=await start(base,state,{npcAdminKey:key});
+  t.after(async()=>{await app.close();rmSync(directory,{recursive:true,force:true});});
+  const {cookie}=await request(app,'/api/session',{payload:{}});
+  const chat=text=>request(app,'/api/chat',{cookie,payload:{text,channel:'global'}});
+  const endpoint='/api/admin/watch';
+  const aim={x:8,y:1,z:10,hit:{x:8.5,y:1.75,z:10}};
+  const inspect=payload=>request(app,endpoint,{cookie,payload:{...aim,...payload}});
+  assert.equal((await chat('/watch')).status,403);
+  assert.equal((await inspect({export:true})).status,403);
+  assert.equal((await request(app,'/api/npcs/admin',{cookie,payload:{key}})).status,200);
+  assert.deepEqual((await request(app,endpoint,{cookie})).data,{enabled:false});
+  assert.equal((await inspect({})).data.error,'watch_inactive');
+  assert.deepEqual((await chat('/watch')).data,{command:'watch',result:{enabled:true}});
+  const recently=await inspect({limit:1});
+  assert.equal(recently.status,200,JSON.stringify(recently.data));
+  assert.deepEqual(recently.data.positions,positions);
+  assert.equal(recently.data.entries[0].item.name,'Книга 2');
+  const earlier=await inspect({limit:1,before:recently.data.nextBefore});
+  assert.deepEqual(earlier.data.entries.map(row=>[row.position,row.item.name]),[[positions[0],'Книга 1']]);
+  const secondAim={x:9,hit:{x:9.5,y:1.75,z:10}};
+  const second=await inspect(secondAim);
+  assert.deepEqual(second.data.positions,positions);
+  assert.deepEqual(second.data.entries.map(row=>row.position),positions);
+  const destination=await inspect({destination:{x:8,y:1,z:9}});
+  assert.deepEqual(destination.data.positions,[[8,1,9]]);
+  assert.deepEqual(destination.data.entries[0].part,{slot:2,shape:1,material:4});
+  assert.equal((await inspect({destination:{x:8,y:1,z:8}})).status,403);
+  assert.equal((await inspect({hit:{x:8.5,y:1.75,z:11}})).status,403);
+  const removal=await request(app,'/api/action',{cookie,payload:command('remove','watched-removal')});
+  assert.equal(removal.status,409);
+  assert.equal(removal.data.error,'watch_active');
+  const placement=command('place','watched-placement',{z:9,cell:'legacy:4:0',against:{x:8,y:0,z:9}});
+  assert.equal((await request(app,'/api/action',{cookie,payload:placement})).data.error,'watch_active');
+  assert.equal((await request(app,'/api/action',{cookie,payload:{type:'inventory_select',slot:1,requestId:'watched-select'}})).status,200);
+  assert.deepEqual((await chat('/watch')).data,{command:'watch',result:{enabled:false}});
+  assert.deepEqual((await chat('/watch export')).data,{command:'watch-export',result:{enabled:false}});
+  const file=await fetch(app.url+endpoint,{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json'},
+    body:JSON.stringify({...aim,...secondAim,export:true})});
+  assert.equal(file.status,200);
+  assert.match(file.headers.get('content-disposition'),/honeymoon-watch-9-1-10\.txt/u);
+  const contents=await file.text();
+  assert.match(contents,/Книга 1/u);
+  assert.match(contents,/Книга 2/u);
+  assert.match(contents,/Рукопись/u);
+  const body=JSON.stringify(command('remove','delayed-action'));
+  const waiting=httpRequest(app.url+'/api/action',{method:'POST',headers:{Cookie:cookie,
+    'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}});
+  const serverReceived=once(app.server,'request');
+  const delayedResponse=new Promise((resolve,reject)=>{
+    waiting.once('error',reject);
+    waiting.once('response',async response=>{
+      let raw='';
+      for await (const chunk of response) raw+=chunk;
+      resolve({status:response.statusCode,body:JSON.parse(raw)});
+    });
+  });
+  waiting.flushHeaders();
+  await serverReceived;
+  assert.equal((await chat('/watch')).data.result.enabled,true);
+  assert.equal((await chat('/watch')).data.result.enabled,false);
+  waiting.end(body);
+  assert.deepEqual(await delayedResponse,{status:409,body:{error:'watch_active'}});
+  assert.equal((await request(app,'/api/action',{cookie,payload:command('remove','watched-removal')})).status,200);
 });
 
 test('restricting original removal retains placed-block ownership and rejects unattributed edits', async t => {

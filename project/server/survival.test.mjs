@@ -202,3 +202,25 @@ test('block copy preserves occupied hotbar slots and reselects duplicate items',
   assert.throws(()=>inventory.copyToFreeSlot(id,0),{code:'inventory_full'});
   assert.equal(inventory.read(id).slots[0].key,'legacy:1:0');
 });
+
+test('actual revival protects incoming and outgoing damage for exactly three seconds',t=>{
+  const store=openStore(':memory:');
+  t.after(()=>store.close());
+  let now=1000;
+  let survival=createSurvival(store,'game',{now:()=>now});
+  const {id}=store.createPlayer();
+  const point={x:4,y:65,z:4};
+  assert.ok(survival.damage(id,10,point,65).death);
+  assert.equal(survival.reset(id,{protect:true}).protectionMs,3000);
+  assert.equal(survival.damage(id,4,point,65,'lava'),undefined);
+  assert.equal(survival.canStrike(id),false);
+  now+=2999;
+  survival=createSurvival(store,'game',{now:()=>now});
+  assert.equal(survival.status(id).protectionMs,1);
+  assert.equal(survival.canStrike(id),false);
+  assert.equal(survival.damage(id,2,point,65,'arrow'),undefined);
+  now++;
+  assert.equal(survival.status(id).protectionMs,undefined);
+  assert.equal(survival.canStrike(id),true);
+  assert.equal(survival.damage(id,2,point,65,'arrow').health,8);
+});

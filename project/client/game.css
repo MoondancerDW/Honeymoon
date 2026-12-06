@@ -54,6 +54,13 @@ button:disabled { cursor: wait; opacity: .45; }
   box-shadow: 0 2px 12px #14202740;
 }
 .tools { display: flex; align-items: center; pointer-events: auto; font-size: .83rem; }
+#watch-mode {
+  margin-inline-start: .45rem; padding: .38rem .55rem; background: var(--glass);
+  color: var(--gold); border: 1px solid var(--line); border-radius: .4rem; pointer-events: none;
+}
+#chat .chat-history-more { padding: .2rem .4rem; font-size: inherit; }
+#chat-log details { margin-inline-start: .5rem; overflow-wrap: anywhere; }
+#chat:not(.expanded) details { display: none; }
 .cache-usage { align-items: center; padding: .3rem .55rem; color: var(--gold); font-variant-numeric: tabular-nums; }
 #connection-metrics {
   display: none; gap: .6rem; align-items: center; white-space: nowrap; font-variant-numeric: tabular-nums;
@@ -116,9 +123,26 @@ button:disabled { cursor: wait; opacity: .45; }
 .chat-log strong, .chat-status { color: var(--gold); }
 .chat-log .chat-admin-name { color: #ff6d73; }
 .chat-log .chat-global { color: #8bef94; font-weight: 700; }
+.chat-log .chat-private-message { color: #ffacd5; }
+.chat-log .chat-spy-message { color: #edb8e3; }
+.chat-log .chat-private-message strong, .chat-log .chat-name-link { color: inherit; }
+.chat-log .chat-name-link.chat-admin-name { color: #ff6d73; }
+.chat-log .chat-name-link {
+  display: inline; border: 0; border-radius: 0; box-shadow: none; padding: 0;
+  background: none; font: inherit; font-weight: 700; overflow-wrap: anywhere;
+}
+.chat-log .chat-name-link:is(:hover, :focus-visible) { text-decoration: underline; }
 #chat-channel[aria-pressed="true"] { color: var(--gold); border-color: var(--gold); }
 #chat-form:not([hidden]) { display: flex; flex-wrap: wrap; gap: .38rem; }
 #chat-input { flex: 1 1 9rem; min-width: 0; }
+#chat-form.chat-private :is(#chat-input, #chat-channel, #chat-send) {
+  color: #ffd1e7; background: #422439; border-color: #db82ad;
+}
+#chat-form.chat-private #chat-input::placeholder { color: #e0a9c8; }
+#chat-form.chat-private #chat-input:focus { outline: 1px solid #ffc0e3; }
+#chat-form.chat-private #chat-channel { width: auto; max-width: min(48%, 14rem); padding-inline: .55rem; }
+#chat-form.chat-private #chat-channel span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#chat-form.chat-private #chat-channel i { display: none; }
 #aim { display: none; position: absolute; inset: 50% auto auto 50%; pointer-events: none; }
 .playing #aim { display: block; }
 #aim::before, #aim::after { content: ""; position: absolute; background: #fff; box-shadow: 0 0 3px #000; transform: translate(-50%, -50%); }
@@ -398,6 +422,13 @@ button:disabled { cursor: wait; opacity: .45; }
 .item-tooltip-name, .item-tooltip-id { flex: none; }
 .item-tooltip-details { min-height: 0; overflow: hidden; }
 .item-tooltip-id { color: #adbec2; font-size: .75rem; }
+.item-tooltip-enchantments, #item-text-enchantments { color: #a9c5e0; }
+.item-text-dark-color { -webkit-text-stroke: .85px #bac7c7; paint-order: stroke fill; }
+.item-text-unapproved {
+  position: absolute; inset-block-start: .25rem; inset-inline-end: .4rem;
+  color: #a5a9ae; font: 1.05rem/1 system-ui,sans-serif;
+}
+.item-tooltip.has-unapproved-item-text, #item-text-preview.has-unapproved-item-text { padding-inline-end: 1.6rem; }
 .creative-tabs-row, #creative-tabs { position: absolute; inset: 0; pointer-events: none; }
 .creative-tabs-row > button {
   position: absolute; top: calc(-25 * var(--gui-px)); height: calc(13 * var(--gui-px)); width: calc(13 * var(--gui-px));
@@ -502,7 +533,12 @@ button:disabled { cursor: wait; opacity: .45; }
   min-height:25px; border:1px solid #6d899c; color:#223848; background:#e6f1f8; padding:4px 9px;
 }
 #item-format .text-color { padding:0; width:25px; }
-#item-text-preview { min-height:2em; margin:8px 0; padding:7px; color:#21333f; background:#e4eff5; white-space:pre-wrap; overflow-wrap:anywhere; }
+#item-text-preview {
+  position:relative; min-height:2em; max-height:13rem; overflow:auto; margin:8px 0; padding:7px;
+  color:#f4f5ef; background:#14242b; white-space:pre-wrap; overflow-wrap:anywhere;
+}
+#item-text-enchantments { padding:.4rem .55rem; background:#263c49; }
+#item-text-enchantments ul { margin:.25rem 0 0; padding-inline-start:1.15rem; }
 .book-pagination,.document-actions { display:flex; justify-content:flex-end; gap:8px; align-items:center; margin:8px 0; }
 .book-pagination { justify-content:space-between; }
 #book-page { background:#f2e7cd; color:#24190e; line-height:1.5; }
@@ -538,6 +574,13 @@ button:disabled { cursor: wait; opacity: .45; }
 }
 #hotbar[hidden], .hud-hotbar-row:has(#hotbar[hidden]), #game:not(.playing):not(.paused) .hud-hotbar-row,
 #game:has(#spectator-status:not([hidden])) .hud-hotbar-row { display: none; }
+#held-world-instrument:not([hidden]) {
+  position: absolute; bottom: calc(100% + .35rem); left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: .45rem; width: max-content;
+  padding: .3rem .6rem; border: 1px solid var(--line); border-radius: .4rem;
+  background: var(--glass); color: var(--gold); pointer-events: none; font-variant-numeric: tabular-nums;
+}
+#held-world-instrument .compass-needle:not([hidden]) { display: inline-block; color: #ff9a87; font-weight: 750; line-height: 1; }
 #hotbar .inventory-slot:hover { background: transparent; }
 #hotbar .selected-slot::before {
   content: ""; position: absolute; z-index: -1;
@@ -545,12 +588,13 @@ button:disabled { cursor: wait; opacity: .45; }
   background-position: calc(-184 * var(--gui-px)) calc(-280 * var(--gui-px));
 }
 #hotbar .selected-slot { isolation: isolate; }
-#game:not(.paused) .target-tag:has(#selected-label:not(:empty)) {
+#game:not(.paused) .target-tag:has(> :not([hidden]):not(:empty)) {
   position: absolute; top: max(.65rem, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
   max-width: min(35rem,62vw); width: max-content; font-size: .82rem; text-align: center;
   padding: .38rem .65rem; border: 1px solid var(--line); background: var(--glass); border-radius: .4rem;
   pointer-events: none;
 }
+#game:not(.paused) .target-tag.has-unapproved-item-text { padding-inline: 1.6rem; }
 #selected-details:not([hidden]) { display: block; margin-top: .15rem; white-space: pre-line; overflow-wrap: anywhere; }
 #selected-action:not([hidden]), #selected-id:not([hidden]) { display: block; margin-top: .15rem; color: #b2c2c7; }
 #game.paused .target-tag { display: none; }

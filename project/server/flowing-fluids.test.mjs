@@ -101,3 +101,19 @@ test('ground plants fall from invalid support and remain on foliage and in water
   assert.equal(key(0,2,0),'legacy:37:0');
   assert.equal(read(2,2,0).fluid,'water');
 });
+
+test('stacked sugar cane stays attached while a natural current washes a seedling away', () => {
+  const {write,tick,key}=fixture({spreading:true});
+  write(-4,1,0,'legacy:12:0');
+  write(-4,2,0,'legacy:83:0');
+  write(-4,3,0,'legacy:83:0');
+  write(-3,1,0,'legacy:9:0');
+  tick(250);
+  assert.equal(key(-4,3,0),'legacy:83:0');
+  write(4,1,0,'legacy:60:0');
+  write(4,2,0,'legacy:59:2');
+  write(4,3,0,'legacy:9:0');
+  const plan=tick(250);
+  assert.ok(plan.detached.some(({at,cell})=>at.join(',')==='4,2,0'&&cell==='legacy:59:2'));
+  assert.equal(key(4,2,0),'legacy:8:8');
+});

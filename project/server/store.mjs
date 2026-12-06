@@ -287,6 +287,10 @@ export function openStore(filename) {
     WHERE id>? AND id<=? AND (${chatTimestamp})>?
       AND (recipients IS NULL OR EXISTS (SELECT 1 FROM json_each(recipients) WHERE value=?))
     ORDER BY id LIMIT ?`);
+  const lastPrivate = statement(`SELECT message FROM chat_entries
+    WHERE json_extract(message,'$.channel')='private' AND (${chatTimestamp})>?
+      AND EXISTS (SELECT 1 FROM json_each(recipients) WHERE value=?)
+    ORDER BY id DESC LIMIT 1`);
   const trimChat = statement(`DELETE FROM chat_entries WHERE (${chatTimestamp}) IS NULL OR (${chatTimestamp})<=?`);
 
   function appendChat(message, recipients = null) {
@@ -387,6 +391,10 @@ export function openStore(filename) {
     latestChatId: () => latestChat.get().id,
     chatHistory: (player, cutoff, {after=0,through=Number.MAX_SAFE_INTEGER,limit=-1} = {}) =>
       listChat.all(after,through,cutoff,player,limit).map(({id, message}) => ({id, ...JSON.parse(message)})),
+    lastPrivateChat(player,cutoff) {
+      const row=lastPrivate.get(cutoff,player);
+      return row && JSON.parse(row.message);
+    },
     pruneChat: cutoff => trimChat.run(cutoff),
     recordChat: (message, recipients) => transaction(db, () => appendChat(message, recipients)),
     getSkin(hash) {

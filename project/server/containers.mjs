@@ -122,20 +122,25 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
     })};
   }
 
-  function materials(player, current, mode='details', read=getCell) {
-    const spec = containerSpec(current);
-    if (!spec) throw new RequestError(409,'not_a_container');
-    const owner = spec.ownerAccess ? store.getEditOwner(...coordinates(current)) : null;
-    if (spec.ownerAccess && !owner) throw new RequestError(409,'mailbox_unavailable');
-    const depositOnly = spec.ownerAccess && owner !== player;
+  function groupedCells(current, spec, read) {
     const cells = [current];
-    if (spec.pair) {
+    if (spec?.pair) {
       const [id]=blockState(current);
       const other = chestNeighbors.map(([dx,dz]) => read(current.x+dx,current.y,current.z+dz))
         .find(cell => blockState(cell)[0] === id);
       if (other) cells.push(other);
       cells.sort((a,b)=>a.z-b.z || a.x-b.x);
     }
+    return cells;
+  }
+
+  function materials(player, current, mode='details', read=getCell) {
+    const spec = containerSpec(current);
+    if (!spec) throw new RequestError(409,'not_a_container');
+    const owner = spec.ownerAccess ? store.getEditOwner(...coordinates(current)) : null;
+    if (spec.ownerAccess && !owner) throw new RequestError(409,'mailbox_unavailable');
+    const depositOnly = spec.ownerAccess && owner !== player;
+    const cells = groupedCells(current,spec,read);
     const personal = spec.personal ? store.getState('container',player,'ender')?.value : null;
     const groups = cells.map(cell => {
       const data = storedData(cell,spec);
@@ -317,6 +322,7 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
 
   return {
     deviceView,deviceSlots,insertDevice,extractDevice,furnaceChange,
+    positions:current=>groupedCells(current,containerSpec(current),getCell).map(coordinates),
     contents(player,current) {
       const spec=containerSpec(current);
       if (!spec || spec.personal) return [];

@@ -1,4 +1,5 @@
-import {itemTooltip} from '../world/item-text.mjs';
+import {itemTooltipParts,plainMinecraftText} from '../world/item-text.mjs';
+import {formattedItemLines,formattedItemText,unapprovedItemStar} from './item-text-format.mjs';
 import {formatMinecraftId,minecraftItemCode} from '../world/minecraft-id.mjs';
 import {CREATIVE_INVISIBLE_FRAME_KEY} from '../world/creative-items.mjs';
 
@@ -53,10 +54,23 @@ function show(element,fromKeyboard) {
   observer.disconnect();
   anchor=element;
   keyboard=fromKeyboard;
-  const {name,details,id}=description;
-  const lines=[line('strong','item-tooltip-name',name)];
-  if (details) lines.push(line('span','item-tooltip-details',details));
+  const {name,lore,details,enchantments,unapproved,id,extra}=description;
+  const lines=[];
+  if (name) {
+    const title=line('strong','item-tooltip-name','');
+    title.append(formattedItemText(name));
+    lines.push(title);
+  }
+  if (lore.length) {
+    const description=line('span','item-tooltip-details item-tooltip-lore','');
+    description.append(formattedItemLines(lore));
+    lines.push(description);
+  }
+  if (enchantments.length) lines.push(line('span','item-tooltip-enchantments',enchantments.join('\n')));
+  if (details.length || extra) lines.push(line('span','item-tooltip-details',[...details,extra].filter(Boolean).join('\n')));
   if (id) lines.push(line('span','item-tooltip-id',id));
+  if (unapproved) lines.push(unapprovedItemStar());
+  tooltip.classList.toggle('has-unapproved-item-text',unapproved);
   tooltip.replaceChildren(...lines);
   const parent=element.closest('dialog')??document.body;
   if (tooltip.parentElement!==parent) parent.append(tooltip);
@@ -112,13 +126,13 @@ export function updateItemTooltip(element,stack,name,{entry,code,extra}={}) {
   if (!tooltip) initialize();
   const nativeCode=entry?.key!==CREATIVE_INVISIBLE_FRAME_KEY && /^\d+:\d+$/.test(code) ? code : minecraftItemCode(stack,entry);
   const id=formatMinecraftId(nativeCode);
-  const metadata=itemTooltip(stack,name,{withLore:true}).slice(name.length+1);
-  const details=[metadata,extra].filter(Boolean).join('\n');
-  const previous=descriptions.get(element);
-  if (previous?.name===name && previous.details===details && previous.id===id) return;
-  descriptions.set(element,{name,details,id});
+  const parts=itemTooltipParts(stack,entry?.defaultName ?? name,{withLore:true,entry});
+  const signature=JSON.stringify([parts,id,extra]);
+  if (descriptions.get(element)?.signature===signature) return;
+  descriptions.set(element,{...parts,id,extra,signature});
   element.setAttribute('data-item-tooltip','');
-  const accessible=[details,id].filter(Boolean).join('\n');
+  const accessible=[...parts.lore.map(plainMinecraftText),...parts.enchantments,...parts.details,extra,id,
+    parts.unapproved ? 'Текст не одобрен администратором' : ''].filter(Boolean).join('\n');
   if (accessible) element.setAttribute('aria-description',accessible);
   else element.removeAttribute('aria-description');
   if (anchor===element) show(element,keyboard);

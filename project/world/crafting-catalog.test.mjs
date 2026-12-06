@@ -94,6 +94,14 @@ test('Twilight Forest recipes clone each map with its own blank and preserve nat
   assert.deepEqual(naga.output,{key:'creative:27958:0',count:1,nbt:{ench:[{id:1,lvl:3}]}});
 });
 
+test('a cloned map retains the pending status of its copied custom name',()=>{
+  const filled={...stack('creative:358:42'),nbt:{display:{Name:'Маршрут',Lore:['Секрет'],
+    HoneymoonTextOverride:true,HoneymoonUnapproved:true}}};
+  const clone=matchWorkbench([filled,stack('creative:395:0'),null,null]).output;
+  assert.deepEqual(clone,{key:'creative:358:42',count:2,nbt:{display:{Name:'Маршрут',
+    HoneymoonTextOverride:true,HoneymoonUnapproved:true}}});
+});
+
 test('native cake, dye, fireworks, cloned maps and repairing items use their original counts and tags',()=>{
   const milk=stack('creative:335:0'),sugar=stack('creative:353:0'),egg=stack('creative:344:0'),wheat=stack('creative:296:0');
   const cake=matchWorkbench([milk,milk,milk,sugar,egg,sugar,wheat,wheat,wheat]);

@@ -13,14 +13,14 @@ const bagNames={canvas:'Canvas Bag',seed:'Seed Bag'};
 export function inventoryItemEntry(stack, known, labelFor = key => key) {
   if (!stack) return null;
   const [,id,variant] = /^(?:creative|legacy):(\d+):(\d+)$/.exec(stack.key) ?? [];
-  const name = plainMinecraftText(itemName(stack)) || writtenBookInfo(stack)?.title ||
-    stack.name || known?.name || bagNames[bagKind(stack.key)] ||
+  const defaultName = writtenBookInfo(stack)?.title || stack.name || known?.name || bagNames[bagKind(stack.key)] ||
     (stack.cell ? labelFor(stack.cell) : id === undefined ? stack.key : `Предмет ${id}`);
+  const name = plainMinecraftText(itemName(stack)) || defaultName;
   return {
     ...known,
     key:stack.key,
     ...(id!==undefined && {id:Number(id),damage:Number(variant)}),
-    name,
+    name,...(defaultName!==name && {defaultName}),
     ...(stack.cell && {blockKey:stack.cell}),
     ...(stack.part && {kind:'microblock',part:stack.part}),
     ...(stack.object?.data && {object:{data:stack.object.data}}),

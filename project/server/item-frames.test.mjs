@@ -50,6 +50,17 @@ test('an original frame can be emptied and removed without editing its backing b
   assert.equal(replacement.frames.some(frame=>frame.placed),true);
 });
 
+test('taking an edited item out of a frame preserves its pending text and enchantments',t=>{
+  const {frames}=fixture(t,[originalFrame]);
+  const tag={ench:[{id:16,lvl:2}],display:{Name:'Меч',Lore:['Из рамки'],
+    HoneymoonTextOverride:true,HoneymoonUnapproved:true}};
+  const setting=frames.edit({...removeInput(originalFrame),type:'frame_item'},sight,{id:267,Damage:0,tag});
+  assert.equal(setting.frames[0].data.Item.tag.display.HoneymoonUnapproved,true);
+  assert.equal(setting.frames[0].data.Item.tag.ench,undefined);
+  const taken=frames.edit(removeInput(originalFrame,setting.worldRevision),sight);
+  assert.deepEqual(taken.removedStack,{key:'creative:267:0',count:1,nbt:tag});
+});
+
 test('an original painting disappears from picking after its persisted removal',t=>{
   const {frames,reopen}=fixture(t,[originalPainting]);
   const chunk={entities:[originalPainting]};

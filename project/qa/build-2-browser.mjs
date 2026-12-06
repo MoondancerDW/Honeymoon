@@ -2152,8 +2152,12 @@ try {
         const editor=page.locator('#pause-clock-slot > #clock-form.docked');
         await editor.waitFor({state:'visible'});
         assert.ok(await resume.isVisible());
+        const frozenMode=editor.locator('[data-clock-mode="frozen"]');
+        if (await frozenMode.getAttribute('aria-pressed')!=='true') {
+          const [pausedTime]=await Promise.all([requestFor('time'),frozenMode.click()]);
+          assert.equal((await pausedTime.json()).frozen,true);
+        }
         await editor.locator('#clock-input').fill('18:30');
-        await editor.locator('#clock-frozen').check();
         const [applied]=await Promise.all([requestFor('time'),editor.locator('button[type=submit]').click()]);
         assert.equal(applied.status(),200,await applied.text());
         const time=await applied.json();

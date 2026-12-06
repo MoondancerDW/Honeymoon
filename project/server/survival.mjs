@@ -6,6 +6,7 @@ const modes=new Set(['game','creative']);
 const scope='player-mode';
 const recoveryMs=5000;
 const strikeMs=450;
+const respawnProtectionMs=3000;
 
 export function createSurvival(store,initialMode,{now=Date.now,healthLimit=()=>healthCells}={}) {
   if (initialMode!==undefined && !modes.has(initialMode)) throw new TypeError('Unknown initial game mode');
@@ -20,7 +21,8 @@ export function createSurvival(store,initialMode,{now=Date.now,healthLimit=()=>h
       const saved=store.getState(scope,player,'health')?.value;
       const limit=saved?.maxHealth??(saved ? healthCells : healthLimit(player));
       status={health:Math.max(0,Math.min(limit,saved?.health??limit)), maxHealth:limit,
-        death:saved?.death??null,recoverAt:now()+recoveryMs,effects:{...saved?.effects}};
+        death:saved?.death??null,recoverAt:now()+recoveryMs,effects:{...saved?.effects},
+        protectedUntil:Number.isFinite(saved?.protectedUntil) ? saved.protectedUntil : 0};
       states.set(player,status);
     }
     const limit=healthLimit(player);
@@ -31,24 +33,27 @@ export function createSurvival(store,initialMode,{now=Date.now,healthLimit=()=>h
     return status;
   }
   const status=player=>{
-    const {health,maxHealth,death,effects}=record(player);
+    const {health,maxHealth,death,effects,protectedUntil}=record(player);
     const active=Object.fromEntries(Object.entries(effects).filter(([,effect])=>effect.until>now())
       .map(([id,{amplifier,until}])=>[id,{amplifier,until}]));
+    const protectionMs=Math.max(0,Math.ceil(protectedUntil-now()));
     return {mode:mode(player),health:health===0 ? 0 : Math.ceil(health-1e-9),maxHealth,death,
-      ...(Object.keys(active).length && {effects:active})};
+      ...(isGame(player) && protectionMs && {protectionMs}),...(Object.keys(active).length && {effects:active})};
   };
   function effect(player,id) {
     const entry=record(player).effects[id];
     return entry?.until>now() ? entry : undefined;
   }
   const dead=player=>isGame(player)&&Boolean(record(player).death);
+  const protectedAfterRespawn=player=>isGame(player)&&record(player).protectedUntil>now();
   function save(player,state) {
-    const {health,maxHealth,death,effects}=state;
-    store.putState(scope,player,'health',1,{health,maxHealth,death,...(Object.keys(effects).length&&{effects})});
+    const {health,maxHealth,death,effects,protectedUntil}=state;
+    store.putState(scope,player,'health',1,{health,maxHealth,death,...(protectedUntil>now()&&{protectedUntil}),
+      ...(Object.keys(effects).length&&{effects})});
     return status(player);
   }
   function damage(player,amount,point,floor,cause) {
-    if (!isGame(player)||dead(player)||!Number.isFinite(amount)||amount<1) return;
+    if (!isGame(player)||dead(player)||protectedAfterRespawn(player)||!Number.isFinite(amount)||amount<1) return;
     if (['lava','fire'].includes(cause)&&effect(player,'fireResistance')) return;
     const state=record(player);
     state.health=Math.max(0,state.health-Math.floor(amount));
@@ -79,6 +84,7 @@ export function createSurvival(store,initialMode,{now=Date.now,healthLimit=()=>h
   function applyEffect(player,profile,strength=1,harm) {
     if (dead(player)||!profile.effect||!Number.isFinite(strength)||strength<=0) return;
     const {effect:id,amplifier,duration}=profile;
+    if ((id==='poison'||id==='harming') && protectedAfterRespawn(player)) return;
     if (id==='healing') return heal(player,Math.round((4<<amplifier)*strength));
     if (id==='harming') return harm?.(player,Math.round((6<<amplifier)*strength),'potion');
     const state=record(player), old=effect(player,id), time=now();
@@ -93,16 +99,18 @@ export function createSurvival(store,initialMode,{now=Date.now,healthLimit=()=>h
     const strong=effect(player,'strength'), weak=effect(player,'weakness');
     return (strong ? 3*(strong.amplifier+1):0)-(weak ? 2*(weak.amplifier+1):0);
   }
-  function reset(player) {
+  function reset(player,{protect=false}={}) {
     falling.delete(player);
     const state=record(player);
     state.health=state.maxHealth;
     state.death=null;
     state.effects={};
+    state.protectedUntil=protect ? now()+respawnProtectionMs : 0;
     state.recoverAt=now()+recoveryMs;
     return save(player,state);
   }
   function canStrike(player) {
+    if (protectedAfterRespawn(player)) return false;
     const time=now();
     if (time<(strikes.get(player)??0)) return false;
     strikes.set(player,time+strikeMs);
@@ -153,7 +161,7 @@ export function createSurvival(store,initialMode,{now=Date.now,healthLimit=()=>h
     } else store.putState(scope,'','default',1,value);
   }
   return {enabled:initialMode!==undefined,defaultMode,override,mode,isGame,dead,status,damage,heal,reset,
-    effect,applyEffect,clearEffects,meleeModifier,movementScale:player=>movementEffect(status(player).effects),
+    protectedAfterRespawn,effect,applyEffect,clearEffects,meleeModifier,movementScale:player=>movementEffect(status(player).effects),
     canStrike,observe,tick,setMode,avatarDeath:player=>initialMode!==undefined&&dead(player)?status(player).death:null,
     clearFall:player=>falling.delete(player)};
 }

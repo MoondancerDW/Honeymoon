@@ -1,12 +1,13 @@
 import {fluidState, flowingCell, plantBlock, plantSubstrate} from '../world/fluid-state.mjs';
 import {liquidCavity} from '../world/logged-fluid.mjs';
 import {blockState} from '../world/block-interactions.mjs';
+import {knownPlantSupport} from './plant-ticks.mjs';
 
 const lateral = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
 const down = [0,-1,0], up = [0,1,0];
 const neighbors = [down,up,...lateral];
 const replaceable = new Set([31,32,37,38,39,40,50,51,55,59,75,76,78,93,94,106,111,132,141,142]);
-const nativePlants = new Set([...plantBlock.ground,...plantBlock.aquatic]);
+const nativePlants = new Set([...plantBlock.ground,...plantBlock.aquatic,81,127]);
 const add = (at, side) => at.map((value,index) => value+side[index]);
 const address = (x,y,z) => `${x},${y},${z}`;
 const ticks = {water:250,lava:1500};
@@ -80,7 +81,7 @@ export function createFluidSimulation({read,canWrite,clock,model,shape,collision
     }
 
     function canEnter(at, other, cell, next, side, fluid) {
-      if (!canWrite(...other)) return false;
+      if (!canWrite(...other) || [60,83].includes(blockState(next)[0])) return false;
       const water = fluidState(next);
       if (water?.kind === fluid.kind && (water.fake || source(water))) return false;
       if (water && water.kind !== fluid.kind) return facesConnect(at,other,cell,next,side);
@@ -98,6 +99,12 @@ export function createFluidSimulation({read,canWrite,clock,model,shape,collision
         }
         return;
       }
+      if (!other && cell?.cell && !cell.object && !cell.parts?.length && !cell.voxels &&
+          !plantBlock.aquatic.includes(blockState(cell)[0]) && isPlant(cell,at)) {
+        if (fluid.kind==='water') detached.push({at,cell:cell.cell});
+        set(at,flowingCell(fluid.kind,level,falling));
+        return;
+      }
       if (cell?.cell && (!other || other.logged) && (!replaceable.has(blockState(cell)[0]) || isPlant(cell,at))) {
         if (cavity(at,cell).length && cell.fluid !== fluid.kind) set(at,cell.cell,{object:cell.object,
           parts:cell.parts,voxels:cell.voxels,fluid:fluid.kind,preserveParts:true});
@@ -108,6 +115,8 @@ export function createFluidSimulation({read,canWrite,clock,model,shape,collision
     }
 
     function terrestrialSupport(at, cell) {
+      const known=knownPlantSupport(cell,...at,atCell);
+      if (known!==undefined) return known;
       const id = blockState(cell)[0];
       const below = add(at,down), substrate = atCell(...below);
       const belowId = blockState(substrate)[0];

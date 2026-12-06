@@ -13,6 +13,8 @@ export const itemPlacementCells = new Map([
   ['creative:324:0','legacy:64:0'],
   ['creative:330:0','legacy:71:0'],
   ['creative:331:0','legacy:55:0'],
+  ['creative:338:0','legacy:83:0'],
+  ['creative:351:3','legacy:127:0'],
   ['creative:354:0','legacy:92:0'],
   ['creative:355:0','legacy:26:0'],
   ['creative:356:0','legacy:93:0'],

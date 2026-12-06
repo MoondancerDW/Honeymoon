@@ -5,6 +5,10 @@ import {WorldAudio,audioDefaults} from './audio.mjs';
 import {bindAltitudeMusic} from './altitude-music-settings.mjs';
 import {createAltitudeMap} from './altitude-map.mjs';
 import {createPauseMenu} from './pause-ui.mjs';
+import {createKeyBindingsUi} from './key-bindings-ui.mjs';
+import {WorldActivityEffects} from './world-activity-effects.mjs';
+import {formatClock} from '../world/world-time.mjs';
+import {keyBindingCodes,keyBindingDefinitions,keyBindingDisplay,keyBindingLabel,validKeyBindings} from '../world/key-bindings.mjs';
 import {createPonyAbilityUi} from './pony-ability-ui.mjs';
 import {ponyAbilities} from '../world/pony-abilities.mjs';
 import {createSoloDownloadUi} from './solo-download-ui.mjs';
@@ -35,7 +39,8 @@ import {boatSeat} from '../world/boats.mjs';
 import {canLogLiquid, liquidKind} from '../world/logged-fluid.mjs';
 import {FAKE_WATER,bucketCell,bucketKeys,fluidState} from '../world/fluid-state.mjs';
 import {detailCoverage} from '../world/full-detail.mjs';
-import {bookType,itemTooltip,plainMinecraftText,stackRevision} from '../world/item-text.mjs';
+import {bookType,itemTooltipParts,plainMinecraftText,stackRevision} from '../world/item-text.mjs';
+import {formattedItemLines,formattedItemText,unapprovedItemStar} from './item-text-format.mjs';
 import {blockedPlaceTargets, cakeBlock, flowerPot, glassJar, workbenchBlock} from '../world/decorative-blocks.mjs';
 import {isWoodenDoor} from '../world/doors.mjs';
 import {releaseBlock,releaseSlabMerge} from '../world/vanilla-release.mjs';
@@ -43,6 +48,7 @@ import {paintingItemKey} from '../world/paintings.mjs';
 import {placementHeading} from '../world/placement-heading.mjs';
 import {formatMinecraftId,minecraftItemCode,minecraftTargetCode} from '../world/minecraft-id.mjs';
 import {containerSpec} from '../world/containers.mjs';
+import {seedPlant,seedSoil} from '../world/seed-plants.mjs';
 import {consumableProfile,hasEffect,movementEffect} from '../world/held-consumables.mjs';
 import {classifyTool} from '../world/survival-tools.mjs';
 import {createItemFlights} from './item-flight.mjs';
@@ -69,6 +75,17 @@ import {createWorldCheckpoint,worldCheckpointUsage} from './world-checkpoint.mjs
 
 const element = id => document.getElementById(id);
 const game = element('game');
+const heldInstrument=document.createElement('output');
+heldInstrument.id='held-world-instrument';
+heldInstrument.hidden=true;
+heldInstrument.setAttribute('aria-live','off');
+const compassNeedle=document.createElement('span');
+compassNeedle.className='compass-needle';
+compassNeedle.textContent='↑';
+const instrumentLabel=document.createElement('span');
+heldInstrument.append(compassNeedle,instrumentLabel);
+game.querySelector('.hud-hotbar-row').append(heldInstrument);
+const watchMode = element('watch-mode');
 const terrainNetwork = createTerrainNetwork();
 const connectionReport=createConnectionReport();
 const diagnostics=createPlayerDiagnostics();
@@ -88,6 +105,7 @@ const selectionId = element('selected-id');
 const coordinateStatus = element('coords');
 const creativeToggle = element('creative-toggle');
 const inventoryToggle = element('inventory-toggle');
+const heldItemEdit = element('held-item-edit');
 const microHint = element('micro-hint');
 const touchRotate = element('touch-rotate');
 const chiselHint = element('chisel-hint');
@@ -102,10 +120,30 @@ const signSave = element('sign-save');
 const audioSettings = element('audio-settings');
 const fullscreenHelp=element('fullscreen-help');
 const teleportLoading = element('teleport-loading');
-const keys = new Set();
-const movementKeys=new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowDown','ArrowRight']);
+const keys = new Map();
+const movementControls=new Set(['forward','backward','left','right']);
+const inputsFor=bindings=>new Map(keyBindingDefinitions.flatMap(({id})=>keyBindingCodes(bindings,id).map(code=>[code,id])));
+const defaultInputs=inputsFor({});
+const touchKeyEvents=new WeakSet();
+let keyBindings={}, controlInputs=defaultInputs;
+const controlLabel=id=>keyBindingDisplay(keyBindings,id);
+function heldControl(id) {
+  for (const pressed of keys.values()) if (pressed===id) return true;
+  return false;
+}
+const slotForControl=id=>/^hotbar[1-9]$/.test(id ?? '') ? Number(id.slice(-1))-1 : -1;
 const touchMode = matchMedia('(pointer: coarse)').matches;
 const pauseMenu = createPauseMenu(game,touchMode);
+const controlsSettings=createKeyBindingsUi(element('key-bindings'),{
+  async save(bindings) {
+    try {
+      const result=await post('player-controls',{bindings},AbortSignal.timeout(8000));
+      if (!result.ok || !validKeyBindings(result.body.bindings)) return false;
+      setKeyBindings(result.body.bindings);
+      return true;
+    } catch {return false;}
+  },
+});
 const ponyUi = createPonyAbilityUi(element);
 const detailPreference=touchMode?'honeymoon-touch-detail-distance':'honeymoon-detail-distance';
 const lowDevicePreference='honeymoon-low-device';
@@ -147,7 +185,7 @@ let playing = false, jump = false, lastFrame = 0, physicsTime = 0, timer;
 let profileSwapPending=false;
 let profileUid;
 let nightVisionRevision=0, personalNightVision=false, potionEffects;
-let bowDraw, bowGauge, itemFlights;
+let bowDraw, bowGauge, itemFlights, worldActivity, worldSpawn;
 const nightVisionPreference='honeymoon-night-vision';
 let autoMovement=null;
 let previousFramePosition, framePosition, correctionOffset;
@@ -213,6 +251,7 @@ let hoofSwing = 0;
 let localActionSwing = 0;
 let nextAttack = Infinity;
 let repeatPlacement = false, nextPlacement = 0, resumeOnEscape = false, resuming = false;
+let watchActive = false, watchGeneration = 0;
 let pointerReleasedAt = -Infinity;
 let touchControls;
 let hitPlayer, deathOrbit, reviving = false;
@@ -223,6 +262,7 @@ const profile = new PlayerProfile({nickname:element('nickname'), skin:element('p
 const accessUi=createAccessUi({element,post});
 const pause = () => {
   chiselWheel.cancel();
+  finishBow(false);
   nextAttack = Infinity;
   repeatPlacement = false;
   keys.clear();
@@ -249,7 +289,7 @@ function resume() {
   catch { rejected(); }
 }
 const social = createSocialHud({post,notice,pause,resume,teleport,teleportPlayer:teleportFromRoster,placeWarp,weatherChanged:updateWeather,
-  commandResult:applyAdminCommand,
+  commandResult:applyAdminCommand,controlLabel,
   worldEditCommand:command=>worldEdit.command(command),
   loadWarps:()=>json('/api/warps',{signal:AbortSignal.timeout(5000)})});
 pauseMenu.setSocialDock(social.setPauseDock);
@@ -257,7 +297,7 @@ const inventoryStackAt=slot=>slot===offhandSlot ? inventory.offhand :
   slot<36 ? inventory.slots[slot] : inventory.equipment?.[slot-36];
 const holdingNpcWand=()=>isNpcEditorWand(inventoryStackAt(inventory.selected)) ||
   hasOffhand() && isNpcEditorWand(inventory.offhand);
-const itemDocuments=createItemDocuments({stackAt:inventoryStackAt,act:inventoryAction,pause,resume});
+const itemDocuments=createItemDocuments({stackAt:inventoryStackAt,describeItem:entryForInventoryStack,act:inventoryAction,pause,resume});
 const storage=createContainerMenu({action:containerAction,bagAction,entryFor:entryForInventoryStack,
   draw:drawCreativeIcon,inventory:()=>inventory,pause,resume});
 const npcUi=createNpcUi({command:npcCommand,onTeleport:receiveNpcTeleport,
@@ -352,6 +392,7 @@ function updateInventoryControls() {
 
 function updateGameMode(next) {
   potionEffects=next.effects;
+  if (next.protectionMs>0) worldActivity?.sparkle(profile.confirmed?.id,position,next.protectionMs,performance.now());
   creative.setCatalogEnabled(modeUi.creative&&!spectator);
   creativeToggle.disabled=spectator||!creativeAvailable||!modeUi.creative;
   creativeToggle.hidden=modeUi.active&&!modeUi.creative;
@@ -363,6 +404,7 @@ function updateGameMode(next) {
   element('touch-spectator').hidden=!next.admin;
   inventoryToggle.disabled=spectator&&!next.admin;
   setWorldAdmin(next.admin);
+  if (!next.admin && watchActive) setWatchMode(false);
   game.classList.toggle('dead',Boolean(next.death));
   if (!view) return;
   showNightVision();
@@ -423,6 +465,24 @@ async function loadCreative() {
     return catalog;
   }).catch(error=>{catalogRequest=undefined; throw error;});
   return catalogRequest;
+}
+
+function setKeyBindings(bindings,{refreshSettings=false}={}) {
+  keyBindings=validKeyBindings(bindings) ? bindings : {};
+  controlInputs=inputsFor(keyBindings);
+  keys.clear();
+  nextAttack=Infinity;
+  repeatPlacement=false;
+  movement?.releaseJumpCharge();
+  finishBow(false);
+  if (refreshSettings) controlsSettings.setBindings(keyBindings);
+  if (view) {
+    updateCameraHint();
+    updateChiselHint();
+    updatePlacementHints();
+    updateSeatHint();
+    updateAutoMovementHint();
+  }
 }
 
 function inventoryAction(type,fields = {}) {
@@ -501,8 +561,8 @@ function openBag(slot) {
 }
 
 function bagSneaking(modifier=false) {
-  return modifier || touchCrouching || keys.has('KeyC') ||
-    keys.has('ShiftLeft') || keys.has('ShiftRight') || movement?.stance==='crouch';
+  return modifier || touchCrouching || heldControl('crouch') ||
+    heldControl('sprint') || movement?.stance==='crouch';
 }
 
 function applyInventory(value) {
@@ -513,6 +573,7 @@ function applyInventory(value) {
   offhandProp = offhandAppearance(value.offhand);
   creative.setInventory(value);
   const stack = value.slots[value.selected];
+  heldItemEdit.disabled=!stack || watchActive;
   const signature = `${stackRevision(stack)}:${Boolean(stack?.copied)}`;
   if (signature === heldSignature) return;
   heldSignature = signature;
@@ -563,6 +624,8 @@ function notice(message) {
 }
 
 const messages = {
+  respawn_protected:'Во время защиты после возрождения нельзя атаковать',
+  cannot_fertilize:'Этому растению сейчас некуда расти',
   admin_required:'Это действие доступно администратору', creative_only:'Предметы из каталога доступны в креативе',
   tool_required:'Нужен подходящий инструмент', held_item_required:'Выбери нужный предмет в панели',
   bucket_required:'Для удаления жидкости нужно ведро', player_dead:'Сначала нажми «Ожить»',
@@ -573,6 +636,7 @@ const messages = {
   invalid_decoration: 'Этот предмет сюда не подходит', chest_already_joined: 'Можно соединить только два сундука',
   empty_cell: 'В ячейке нет блока', cannot_interact: 'С этим объектом нельзя взаимодействовать',
   movement_blocked: 'Позиция скорректирована сервером', outside_reach: 'Цель вне досягаемости',
+  watch_active: 'Включён просмотр истории', watch_inactive: 'Сначала включите просмотр командой /watch',
   teleport_blocked: 'У цели нет свободного места для телепорта',
   magic_unavailable: 'Магический телепорт сейчас недоступен',
   magic_cooldown: 'Магия ещё восстанавливается',
@@ -718,6 +782,7 @@ async function postAction(request) {
   try { result=await send(); }
   catch { result=await send(); }
   if (result.body.error==='action_result_expired') await refresh();
+  if (result.body.error==='watch_active') void syncWatchMode();
   return result;
 }
 
@@ -725,6 +790,11 @@ function effects(data, showMessages = true) {
   audio.effects(data.effects ?? [], world);
   for (const effect of data.effects || []) {
     if (effect.type === 'dispense') view.dispense(effect);
+    if (effect.type==='falling-block' || effect.type==='tnt-fuse') {
+      const flight=effect.type==='tnt-fuse' ? {...effect,toY:effect.position[1]} : effect;
+      worldActivity?.falling(flight,view.heldItemAssets(),performance.now());
+    }
+    if (effect.type==='explosion') worldActivity?.burst(effect.position,performance.now());
     if (effect.type === 'break') metrics.breakParticles+=view.breakBlock(effect)??0;
     if (showMessages && effect.message) notice(effect.message);
   }
@@ -842,6 +912,11 @@ function stream() {
   feed.addEventListener('weather',event=>updateWeather(JSON.parse(event.data)));
   feed.addEventListener('game-mode',event=>modeUi.update(JSON.parse(event.data)));
   feed.addEventListener('item-flight',event=>addItemFlight(JSON.parse(event.data)));
+  feed.addEventListener('revive-sparkle',event=>{
+    if (feed!==source) return;
+    const {id,position:at,duration}=JSON.parse(event.data);
+    worldActivity?.sparkle(id,at,duration,performance.now());
+  });
   feed.addEventListener('profile-race',event=>{
     if (feed===source) applyRaceUpdate(JSON.parse(event.data));
   });
@@ -985,7 +1060,11 @@ function cameraMode() {
 
 function updateCameraHint() {
   element('aim').style.display = spectator || orbitHeading || !view.showsTargetOverlay ? 'none' : '';
-  element('orbit-status').hidden = !orbitHeading;
+  const orbit=element('orbit-status');
+  orbit.hidden=!orbitHeading;
+  orbit.textContent=touchMode ? 'Свободный обзор' : `Свободный обзор · ${controlLabel('orbit')} — выйти`;
+  element('spectator-status').textContent=touchMode ? 'Наблюдатель' :
+    `Наблюдатель · ${controlLabel('jump')} — вверх · ${controlLabel('descend')} — вниз · ${controlLabel('spectator')} — выйти`;
 }
 
 function toggleOrbit() {
@@ -1007,9 +1086,13 @@ function setAutoMovement(mode) {
   if (mode===autoMovement) return;
   autoMovement=mode;
   presenceDirty=true;
+  updateAutoMovementHint();
+}
+
+function updateAutoMovementHint() {
   const status=element('auto-move-status');
-  status.hidden=!mode;
-  status.textContent=mode==='sprint'?'Автодвижение · спринт · H':'Автодвижение · H';
+  status.hidden=!autoMovement;
+  status.textContent=`Автодвижение${autoMovement==='sprint'?' · спринт':''} · ${controlLabel('autoMove')}`;
 }
 
 function automaticTravelEnabled(openMenu) {
@@ -1018,15 +1101,15 @@ function automaticTravelEnabled(openMenu) {
 }
 
 function sprinting() {
-  return autoMovement ? autoMovement==='sprint' : Boolean(touchControls?.sprinting || keys.has('ShiftLeft') || keys.has('ShiftRight'));
+  return autoMovement ? autoMovement==='sprint' : Boolean(touchControls?.sprinting || heldControl('sprint'));
 }
 
 function forwardInput() {
-  return Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown')) - stick.z;
+  return Number(heldControl('forward')) - Number(heldControl('backward')) - stick.z;
 }
 
 function turnInput() {
-  return Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft')) + stick.x;
+  return Number(heldControl('right')) - Number(heldControl('left')) + stick.x;
 }
 
 function look(dx, dy, sensitivity = .0023) {
@@ -1307,18 +1390,24 @@ function setAuthoritativePosition(feet, stance = 'stand', retainHeading = false)
   movement.grounded = false;
 }
 
+function updateSeatHint() {
+  const status=element('seat-status');
+  status.hidden=!seat;
+  if (!seat) return;
+  const exit=touchMode ? 'Действие' : controlLabel('interact');
+  const advance=touchMode ? 'Стик' : [controlLabel('forward'),controlLabel('backward')].join(' · ');
+  status.textContent=seat.kind==='boat' || seat.entity ?
+    `${seat.kind==='boat'?'Лодка':'Вагонетка'} · ${advance} — движение · ${exit} — выйти` :
+    `${seat.bed?'Лежите':'Сидите'} · ${seat.kind==='ground' && !touchMode ? controlLabel('sit') : exit} — встать`;
+}
+
 function setSeat(next, feet, stance) {
   seatEpoch++;
   seatedMoveSince = undefined;
   seat = next;
   setAuthoritativePosition(feet,stance);
   game.classList.toggle('seated', Boolean(seat));
-  const status = element('seat-status');
-  status.hidden = !seat;
-  status.textContent = seat?.kind === 'boat' ? (touchMode ? 'Лодка · стик — управление · Действие — выйти' :
-    'Лодка · WASD или стрелки · E — выйти') : seat?.entity ? (touchMode ? 'Вагонетка · стик — движение · Действие — встать' :
-      'Вагонетка · W/S или ↑/↓ — движение · E — встать') : seat?.bed ? 'Лежите · E — встать' :
-    seat?.kind === 'ground' ? 'Сидите · X — встать' : 'Сидите · E — встать';
+  updateSeatHint();
   if (seat) {
     stopFlight();
     heading.yaw = seat.yaw;
@@ -1422,9 +1511,92 @@ async function teleportFromRoster(uid) {
   } catch { notice('Не удалось телепортироваться к игроку'); }
 }
 
+function setWatchMode(enabled) {
+  watchActive=enabled;
+  watchGeneration++;
+  watchMode.hidden=!enabled;
+  heldItemEdit.disabled=enabled || !inventoryStackAt(inventory.selected);
+  if (enabled) {
+    nextAttack=Infinity;
+    repeatPlacement=false;
+    chiselWheel.cancel();
+    finishBow(false);
+  }
+}
+
+async function syncWatchMode() {
+  if (!modeUi.admin) return;
+  const generation=watchGeneration;
+  try {
+    const response=await fetch('/api/admin/watch',{cache:'no-store',signal:AbortSignal.timeout(5000)});
+    if (!response.ok) return;
+    const {enabled}=await response.json();
+    if (generation===watchGeneration && modeUi.admin && typeof enabled==='boolean' && enabled!==watchActive) {
+      setWatchMode(enabled);
+    }
+  } catch { /* The next chat command can synchronize the mode. */ }
+}
+
+function aimAtWatchBlock() {
+  if (!entered || !view || !position || spectator || orbitHeading || modeUi.death) return null;
+  return pick(world,view.sightOrigin(position,seat ? SEATED_EYE : EYE),itemAim(),chiseling);
+}
+
+async function watchRequest(target,{place=false,download=false}={}) {
+  if (!target) {notice('Наведите прицел на блок'); return;}
+  const {x,y,z,hit}=target;
+  const payload={x,y,z,hit,eye:view.eyeOffset()};
+  const generation=watchGeneration;
+  if (place) {
+    updatePlacement(target);
+    const next=placement ?? blockPlacementCell(target,clipboard,true);
+    payload.destination={x:next.x,y:next.y,z:next.z};
+  }
+  async function showHistory(before) {
+    if (!watchActive || generation!==watchGeneration) return;
+    const {ok,body}=await post('admin/watch',{...payload,before},AbortSignal.timeout(8000));
+    if (!watchActive || generation!==watchGeneration) return;
+    if (!ok) {
+      if (body.error==='watch_inactive') void syncWatchMode();
+      notice(messages[body.error] ?? 'Не удалось прочитать историю');
+      return;
+    }
+    social.showCellHistory(body,{
+      recent:!before,
+      more:cursor=>void showHistory(cursor).catch(()=>notice('Не удалось прочитать историю')),
+    });
+  }
+  try {
+    if (!await flushPosition({urgent:true})) {notice(messages.movement_blocked); return;}
+    if (!download) {await showHistory(); return;}
+    const response=await fetch('/api/admin/watch',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...payload,export:true}),signal:AbortSignal.timeout(30000),
+    });
+    if (!response.ok) {
+      const body=await response.json();
+      notice(messages[body.error] ?? 'Не удалось скачать историю');
+      return;
+    }
+    const url=URL.createObjectURL(await response.blob());
+    const link=document.createElement('a');
+    link.href=url;
+    link.download=`honeymoon-watch-${x}-${y}-${z}.txt`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch {notice(download ? 'Не удалось скачать историю' : 'Не удалось прочитать историю');}
+}
+
 async function applyAdminCommand({command,result}) {
   if (!result) return;
-  if (command==='tp' && result.uid===profileUid) await receiveAdminTeleport(result.teleport);
+  if (command==='watch') {
+    setWatchMode(result.enabled);
+    notice(result.enabled ? `Просмотр включён · ${controlLabel('attack')} — блок, ${controlLabel('place')} — ячейка установки` : 'Просмотр истории выключен');
+  } else if (command==='watch-export') await watchRequest(aimAtWatchBlock(),{download:true});
+  else if (command==='approve') applyInventory(result.inventory);
+  else if (command==='tp' && result.uid===profileUid) await receiveAdminTeleport(result.teleport);
   else if (command==='vanish' && result.uid===profileUid) await applySpectatorState(result);
   else if (command==='creative' && result.uid===profileUid) {
     modeUi.update(result.gameMode);
@@ -1502,7 +1674,9 @@ async function toggleSeat(ground) {
 
 function interact(sneaking = false) {
   if (!playing || acting || resetting || spectator || menuOpen()) return;
+  if (watchActive) {void watchRequest(aimAtWatchBlock()); return;}
   if (npcTarget && !seat) {
+    if (npcTarget.entity?.ambient) return;
     if (holdingNpcWand() && modeUi.admin) void npcUi.editTarget(npcTarget.id);
     else void npcUi.interact(npcTarget);
     return;
@@ -1616,6 +1790,18 @@ function partLabel({slot, sourceSlot = slot, shape}) {
   return 'Стойка';
 }
 
+function blockPlacementCell(target,key,allowLiquidOverlay=false) {
+  const {x,y,z,cell,offset:[dx,dy,dz]}=target;
+  const neighbor=(ox,oy,oz)=>world.cellAt(x+ox,y+oy,z+oz);
+  const slabFace=dy===0 ? 2 : Number(dy>0);
+  if (key && (
+    allowLiquidOverlay && key!==FAKE_WATER && liquidKind(key) && canLogLiquid(cell,neighbor,world.models) ||
+    getKey(cell)!==FAKE_WATER && liquidKind(cell) && canLogLiquid(key,neighbor,world.models) ||
+    releaseSlabMerge(...blockState(cell),...blockState(key),slabFace)
+  )) return {x,y,z};
+  return {x:x+dx,y:y+dy,z:z+dz};
+}
+
 function updatePlacement(target) {
   if (!(chiseling ? chiselMaterial && (target?.voxel !== undefined || target?.partSlot !== undefined) :
       (heldPart || heldSofa) && target)) {
@@ -1702,8 +1888,8 @@ function updatePlacementHints() {
   touchRotate.hidden = chiseling ? chiselShapeRotationCount(chiselShape) === 1 : microHint.hidden;
   touchRotate.setAttribute('aria-label', chiseling ? 'Повернуть форму резца' :
     heldSofa ? 'Повернуть сиденье' : 'Сменить позицию детали');
-  microHint.textContent = heldSofa ? 'ПКМ — поставить сиденье · R — повернуть' :
-    'ПКМ — поставить деталь · R — выбрать позицию · E — действие';
+  microHint.textContent = heldSofa ? `${controlLabel('place')} — поставить сиденье · ${controlLabel('rotate')} — повернуть` :
+    `${controlLabel('place')} — поставить деталь · ${controlLabel('rotate')} — выбрать позицию · ${controlLabel('interact')} — действие`;
 }
 
 function setHeldPart(part) {
@@ -1739,9 +1925,10 @@ const selectedChiselBrush = () => ({id:chiselShape,size:chiselSize,rotation:chis
 function updateChiselHint() {
   const label = chiselShapeGroups.find(group=>group.id===chiselShape).label;
   const form = hasShapedChisel() ? `${label} ${chiselSize}/8` : label;
-  const control = modeUi.creative ? 'удерживайте Shift+K — колесо форм' : 'Shift+K — сменить размер';
-  const rotate = chiselShapeRotationCount(chiselShape) > 1 ? ' · R — повернуть' : '';
-  chiselHint.textContent = `Резец · ${form} · ${control}${rotate} · ЛКМ — убрать · ПКМ — добавить · O/СКМ — взять кусок`;
+  const alternate = 'Shift+'+controlLabel('chisel');
+  const control = modeUi.creative ? `удерживайте ${alternate} — колесо форм` : `${alternate} — сменить размер`;
+  const rotate = chiselShapeRotationCount(chiselShape) > 1 ? ` · ${controlLabel('rotate')} — повернуть` : '';
+  chiselHint.textContent = `Резец · ${form} · ${control}${rotate} · ${controlLabel('attack')} — убрать · ${controlLabel('place')} — добавить · ${controlLabel('copy')} — взять кусок`;
   touchCopy.title = chiseling ? 'Взять кусок' : 'Копировать';
   touchCopy.setAttribute('aria-label',touchCopy.title);
   touchChiselSize.textContent = `${modeUi.creative ? 'Форма резца' : 'Размер резца'} · ${form}`;
@@ -1765,7 +1952,7 @@ function toggleChiselSize() {
   setChiselBrush({id:`cube-${size}`,size});
 }
 
-const canChooseChiselShape = () => chiseling && modeUi.creative && playing && !spectator && !orbitHeading &&
+const canChooseChiselShape = () => !watchActive && chiseling && modeUi.creative && playing && !spectator && !orbitHeading &&
   !acting && !resetting && !modeUi.death && !menuOpen() && teleportLoading.hidden;
 
 function openChiselWheel(touch) {
@@ -1845,6 +2032,46 @@ function setTargetDetail(node,text) {
   node.hidden=!text;
 }
 
+let targetTextSignature;
+function setTargetItemText(label,stack,entry) {
+  const parts=entry && itemTooltipParts(stack,entry.defaultName ?? label,{entry,withLore:true});
+  const signature=JSON.stringify(parts ?? label);
+  if (signature===targetTextSignature) return;
+  targetTextSignature=signature;
+  const tag=selectionStatus.parentElement;
+  tag.querySelector('.item-text-unapproved')?.remove();
+  tag.classList.toggle('has-unapproved-item-text',Boolean(parts?.unapproved));
+  if (parts?.unapproved) tag.append(unapprovedItemStar());
+  if (!parts) {
+    selectionStatus.textContent=label;
+    setTargetDetail(selectionDetails,'');
+    return;
+  }
+  selectionStatus.replaceChildren(formattedItemText(parts.name));
+  const lines=[...parts.lore,...parts.enchantments,...parts.details];
+  selectionDetails.replaceChildren(formattedItemLines(lines));
+  selectionDetails.hidden=!lines.length;
+}
+
+function updateHeldInstrument(now) {
+  const mainHand=inventoryStackAt(inventory.selected)?.key;
+  const held=/^creative:(345|347):\d+$/.test(mainHand??'') ? mainHand : inventory.offhand?.key;
+  const clock=/^creative:347:\d+$/.test(held ?? '');
+  const compass=/^creative:345:\d+$/.test(held ?? '');
+  heldInstrument.hidden=!clock&&!compass || spectator || Boolean(modeUi.death);
+  if (heldInstrument.hidden) return;
+  let label;
+  compassNeedle.hidden=!compass;
+  if (clock) label=formatClock(view.dayTick(now));
+  else {
+    const [x,,z]=worldSpawn;
+    const dx=x-position.x,dz=z-position.z;
+    compassNeedle.style.transform=`rotate(${Math.atan2(dx,-dz)+heading.yaw}rad)`;
+    label=`Спаун · ${Math.round(Math.hypot(dx,dz))} бл.`;
+  }
+  if (instrumentLabel.textContent!==label) instrumentLabel.textContent=label;
+}
+
 function addItemFlight(projectile) {
   itemFlights ??= createItemFlights(view.scene);
   itemFlights.add(projectile);
@@ -1907,6 +2134,10 @@ async function action(type, sneaking = false, tapTool = false) {
   if (acting || resetting || spectator || !playing) return;
   updateCamera();
   updateSelection(true);
+  if (watchActive) {
+    if (type==='place' || type==='remove') await watchRequest(selection,{place:type==='place'});
+    return;
+  }
   const held=inventoryStackAt(inventory.selected);
   const heldBag=type==='place' && !chiseling && bagKind(held?.key);
   if (heldBag) {
@@ -1936,6 +2167,11 @@ async function action(type, sneaking = false, tapTool = false) {
     } catch {notice('Связь с сервером прервана');}
     finally {acting=false;}
     return;
+  }
+  const seed=type==='place' && !chiseling && selection?.offset[1]===1 && seedPlant(held);
+  if (seed && seedSoil(seed,selection.cell) && !frameTarget) {
+    type='plant_seed';
+    repeatPlacement=false;
   }
   const usingItem=modeUi.active && type==='place' && !chiseling;
   const heldTool=usingItem?classifyTool(held,heldCreativeItem).tool:undefined;
@@ -1967,8 +2203,9 @@ async function action(type, sneaking = false, tapTool = false) {
     return interact();
   }
   const useDoor=isWoodenDoor(selectedBlock) && !bagSneaking(sneaking);
-  const fertilize=selectedBlock===releaseBlock.sapling && held?.key==='creative:351:15';
-  if (!frame && !chiseling && !sneaking && type==='place' && (useDoor || fertilize || blockedPlaceTargets.has(selectedBlock))) {
+  const fertilize=Boolean(selection) && held?.key==='creative:351:15';
+  const flint=Boolean(selection) && /^creative:259:\d+$/.test(held?.key??'');
+  if (!frame && !chiseling && !sneaking && type==='place' && (useDoor || fertilize || flint || blockedPlaceTargets.has(selectedBlock))) {
     repeatPlacement=false;
     if (selectedBlock===workbenchBlock) return openWorkbench();
     type='interact';
@@ -1985,8 +2222,8 @@ async function action(type, sneaking = false, tapTool = false) {
       try {
         if (heldTool==='hoe') {
           if (!selection) return;
-          const {x,y,z}=selection;
-          if (await flushPosition({urgent:true})) await useHeldItem('hoe',{x,y,z});
+          const {x,y,z,hit}=selection;
+          if (await flushPosition({urgent:true})) await useHeldItem('hoe',{x,y,z,hit});
         } else await useHeldItem('consume',{key:held.key,look:itemAim()});
       } catch { notice('Связь с сервером прервалась'); }
       finally { acting=false; }
@@ -2040,7 +2277,7 @@ async function action(type, sneaking = false, tapTool = false) {
       notice(messages.invalid_material);
       return;
     }
-    if (type === 'place' && !chiselMaterial) { notice('Сначала скопируйте материал клавишей O или СКМ'); return; }
+    if (type === 'place' && !chiselMaterial) { notice(`Сначала скопируйте материал · ${controlLabel('copy')}`); return; }
     type += '_voxel';
   } else {
     if (type === 'remove' && (target.part || target.cell?.voxels)) {
@@ -2081,15 +2318,7 @@ async function action(type, sneaking = false, tapTool = false) {
     }
     if (!clipboard) return;
     request.against = {x: target.x, y: target.y, z: target.z};
-    const embedsInLiquid = getKey(target.cell) !== FAKE_WATER && liquidKind(target.cell) &&
-      canLogLiquid(clipboard,neighbors,world.models);
-    const slabFace=target.offset[1]===0?2:Number(target.offset[1]>0);
-    const joinsSlab=releaseSlabMerge(...blockState(target.cell),...blockState(clipboard),slabFace);
-    if (!embedsInLiquid && !joinsSlab) {
-      request.x += target.offset[0];
-      request.y += target.offset[1];
-      request.z += target.offset[2];
-    }
+    Object.assign(request,blockPlacementCell(target,clipboard));
     request.cell = clipboard;
     request.yaw = heading.yaw;
     request.pitch = heading.pitch;
@@ -2123,7 +2352,7 @@ async function action(type, sneaking = false, tapTool = false) {
   }
   request.expectedRevision = frame?.revision ?? world.revisionAt(request.x, request.y, request.z);
   const started = performance.now();
-  const blockEdit = type==='bag_plant' || /^(?:place|remove)(?:_|$)/.test(type);
+  const blockEdit = type==='bag_plant' || type==='plant_seed' || /^(?:place|remove)(?:_|$)/.test(type);
   if (blockEdit) localActionSwing=(localActionSwing+1)&0x7fffffff;
   acting = true;
   try {
@@ -2238,14 +2467,14 @@ function tick(now) {
     const fallSpeed = movement.fall;
     const forward = automaticTravel ? 1 : manualTravel ? forwardInput() : 0;
     const strafe = manualTravel && !automaticTravel ? turnInput() : 0;
-    const rising = manualTravel && keys.has('Space');
-    const descending = manualTravel && (keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC'));
+    const rising = manualTravel && heldControl('jump');
+    const descending = manualTravel && (heldControl('descend') || heldControl('crouch'));
     const vertical = flying ? Number(rising) - Number(descending) : 0;
     const sin = Math.sin(heading.yaw), cos = Math.cos(heading.yaw);
     if (!resetting && hasPredictionRoom) {
       if (!flying && travelling) {
         const previous = movement.stance;
-        const crouching=touchCrouching || manualTravel && (keys.has('KeyC') || now < crouchUntil);
+        const crouching=touchCrouching || manualTravel && (heldControl('crouch') || now < crouchUntil);
         const stance = movement.wantsSwim(position,sprinting()) ? 'swim' :
           crawlRequested ? 'crawl' : crouching ? 'crouch' : 'stand';
         if (movement.setStance(position,stance) !== previous) recordPosition(position);
@@ -2321,8 +2550,8 @@ function tick(now) {
     if (multiplayer && entered && !document.hidden && !connection.streamReady()) movementSync.verifyConnection();
   }
   if (!movementSync.busy() || presenceDirty) sendPresence(now);
-  const intended=Boolean(automaticTravel || forwardInput() || turnInput() || keys.has('Space') || flying &&
-    (keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC')));
+  const intended=Boolean(automaticTravel || forwardInput() || turnInput() || heldControl('jump') || flying &&
+    (heldControl('descend') || heldControl('crouch')));
   const waiting=simulatePhysics && !resetting && (intended || positionTrail.length) && !hasPredictionRoom;
   const needsTerrain=(travelling && intended || passivePhysics) && movement.waitingForTerrain;
   connection.movementWaiting(Boolean(waiting),needsTerrain && (now < unavailableSoloTerrainUntil ? 'solo-unavailable' : true));
@@ -2358,14 +2587,15 @@ function tick(now) {
     nextPlacement = now + 150;
     if ((clipboard || heldPart || chiseling) && !frameTarget && !seatTarget && !npcTarget) void action('place');
   }
-  const useHint = touchMode ? 'Ладонь' : 'E';
-  const attackHint = touchMode ? 'Меч' : 'ЛКМ';
+  const useHint = touchMode ? 'Ладонь' : controlLabel('interact');
+  const attackHint = touchMode ? 'Меч' : controlLabel('attack');
+  const placeHint = touchMode ? 'Тап' : controlLabel('place');
   const wandHeld=holdingNpcWand();
   view.npcs?.setRevealHiddenNames(wandHeld);
   const npcEdit=wandHeld && modeUi.admin;
   const targetNpcName=npcNameVisible(npcTarget?.entity,wandHeld) ? plainMinecraftText(npcTarget.entity.name) : '';
   const selected = hitPlayer ? hitPlayer.name : npcTarget ? targetNpcName :
-    frameTarget ? `Рамка · ${touchMode?'Тап':'ПКМ'} — вложить предмет · ${useHint} — повернуть` :
+    frameTarget ? `Рамка · ${placeHint} — вложить предмет · ${useHint} — повернуть` :
     seatTarget ? `${seatTarget.kind === 'boat' ? 'Лодка' : 'Вагонетка'} · ${useHint} — сесть` :
     selection?.voxelMaterial ? labelFor(selection.voxelMaterial) :
     selection?.part ? partLabel(selection.part) : labelFor(getKey(selection?.cell));
@@ -2374,31 +2604,34 @@ function tick(now) {
   const propHint=({[workbenchBlock]:'открыть верстак',[cakeBlock]:'съесть кусок',[flowerPot]:'посадить или вынуть растение',
     [glassJar]:'поместить или вынуть содержимое'})[propId];
   const interaction = npcTarget ? `${useHint} — ${npcEdit?'настроить NPC':'разговор'}` : targetSeat ? `${useHint} — ${targetSeat.bed?'лечь':'сесть'}` :
-    !frameTarget && propHint ? `${touchMode?'Тап':'ПКМ'} — ${propHint}` :
+    !frameTarget && propHint ? `${placeHint} — ${propHint}` :
     !seat && !seatTarget && !frameTarget && selection && signFor(selection.cell) ? `${useHint} — редактировать` : '';
   const fluidHint = npcTarget?'':selection?.cell?.fluid === 'water' ? `${attackHint} — убрать воду` :
     selection?.cell?.fluid === 'lava' ? `${attackHint} — убрать лаву` : '';
-  const editing=wieldWorldEdit();
+  const editing=!watchActive && wieldWorldEdit();
   const framedItem=!hitPlayer && !npcTarget && framedItemStack(frameTarget?.item);
   const showTarget=view.showsTargetOverlay && !editing && !chiselWheel.active;
-  const aimedItem=showTarget && (dropTarget?.item || framedItem);
+  const aimedItem=showTarget && !watchActive && (dropTarget?.item || framedItem);
   const entry=aimedItem && entryForInventoryStack(aimedItem);
-  const status = editing ? worldEdit.hint(touchMode) : !showTarget ? '' :
+  const status = editing ? worldEdit.hint(touchMode,{
+    attack:attackHint,place:placeHint,copy:keyBindingLabel(keyBindingCodes(keyBindings,'copy')[0]),
+  }) : !showTarget ? '' : watchActive ? labelFor(getKey(selection?.cell)) :
     frameTarget?.kind==='painting' ? `Картина · ${attackHint} — снять` :
     entry ? entry.name : [selected,interaction,fluidHint].filter(Boolean).join('  /  ');
   const sourceId=entry ? formatMinecraftId(minecraftItemCode(aimedItem,entry)) :
-    !showTarget || hitPlayer || npcTarget || frameTarget || seatTarget?.entity ? '' :
+    !showTarget || !watchActive && (hitPlayer || npcTarget || frameTarget || seatTarget?.entity) ? '' :
       formatMinecraftId(minecraftTargetCode(selection));
-  if (selectionStatus.textContent !== status) selectionStatus.textContent = status;
-  setTargetDetail(selectionDetails, entry ? itemTooltip(aimedItem,status,{withLore:true}).slice(status.length+1) : '');
+  setTargetItemText(status,aimedItem,entry);
   setTargetDetail(selectionAction,entry && framedItem && !dropTarget ? `${useHint} — повернуть` : '');
   setTargetDetail(selectionId,sourceId);
   const coordinates = `X ${position.x.toFixed(2)}  Y ${position.y.toFixed(2)}  Z ${position.z.toFixed(2)}`;
   if (coordinateStatus.textContent !== coordinates) coordinateStatus.textContent = coordinates;
   if (now >= nextClockUpdate) {
-    social.updateClock(view.dayTick(now), view.worldTime.frozen);
+    social.updateClock(view.dayTick(now),view.worldTime);
     nextClockUpdate = now + 200;
   }
+  updateHeldInstrument(now);
+  worldActivity?.update(now,id=>id===profile.confirmed?.id ? framePosition : view.players.entries.get(id)?.object.position);
   nearbyStream?.update();
   const eye=view.sightOrigin(position,movement.body.eye);
   touchControls?.update({flying,spectator,stance:movement.stance,crawlRequested,touchCrouching,seated:seat?.kind==='ground',
@@ -2422,7 +2655,7 @@ function holdAttack(held) {
     return;
   }
   if (spectator || orbitHeading || resetting || modeUi.death || !teleportLoading.hidden) return;
-  if (!wieldWorldEdit()) nextAttack=performance.now()+300;
+  if (!watchActive && !wieldWorldEdit()) nextAttack=performance.now()+300;
   void action('remove');
 }
 
@@ -2475,6 +2708,12 @@ function bindCacheStatus() {
 
 function bindControls() {
   const canvas = view.renderer.domElement;
+  heldItemEdit.addEventListener('click',async ()=>{
+    await inventoryRequest;
+    await loadCreative().catch(()=>{});
+    if (heldItemEdit.disabled || menuOpen()) return;
+    itemDocuments.openItem(inventory.selected);
+  });
   const recordTrustedActivity=event=>{if (event.isTrusted) notePlayerActivity();};
   for (const type of ['pointerdown','pointermove','keydown','wheel','input']) {
     document.addEventListener(type,recordTrustedActivity,{capture:true,passive:true});
@@ -2579,33 +2818,41 @@ function bindControls() {
       look(event.movementX, event.movementY);
     }
   });
-  document.addEventListener('keydown', event => {
+  function actionForInput(event,input) {
+    return (touchKeyEvents.has(event) ? defaultInputs : controlInputs).get(input);
+  }
+
+  function controlDown(event,input,pointer=false) {
+    if (event.defaultPrevented || event.isComposing) return;
+    const control=actionForInput(event,input);
+    const inputId=touchKeyEvents.has(event) ? 'touch:'+input : input;
+    const shift=event.shiftKey && !input?.startsWith('Shift');
+    const ctrl=event.ctrlKey && !input?.startsWith('Control');
+    const alt=event.altKey && !input?.startsWith('Alt');
     if (chiselWheel.active) {
       event.preventDefault();
-      if (event.code === 'Escape') chiselWheel.cancel();
-      else chiselWheel.keydown(event);
+      if (event.code==='Escape') chiselWheel.cancel();
+      else if (!pointer) chiselWheel.keydown(event);
       return;
     }
-    if (event.code === 'Enter' && entered && event.target?.closest?.('#entry :is(button,input,select,summary)')) return;
-    const editable=event.target?.isContentEditable || event.target?.closest?.('input, textarea, select');
-    if (entered && !modeUi.death && !editable && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const movementHotkeys=teleportLoading.hidden && (!menuOpen() || social.isChatOpen());
-      if (event.code==='KeyH' && (autoMovement || (movementHotkeys && !seat && !resetting))) {
+    const formControl=event.target?.isContentEditable || event.target?.closest?.('input, textarea, select');
+    if (event.code==='Enter' && entered && event.target?.closest?.('#entry :is(button,input,select,summary)')) return;
+    if (entered && !modeUi.death && !formControl && !ctrl && !alt && !event.metaKey) {
+      const movementHotkeys=teleportLoading.hidden && (playing && !menuOpen() || social.isChatOpen());
+      if (control==='autoMove' && (autoMovement || movementHotkeys && !seat && !resetting)) {
         event.preventDefault();
-        if (!event.repeat) {
-          setAutoMovement(autoMovement ? null : (event.shiftKey || sprinting() ? 'sprint' : 'walk'));
-        }
+        if (!event.repeat) setAutoMovement(autoMovement ? null : (shift || sprinting() ? 'sprint' : 'walk'));
         return;
       }
-      if (movementHotkeys && !event.repeat && movementKeys.has(event.code)) setAutoMovement(null);
+      if (movementHotkeys && !event.repeat && movementControls.has(control)) setAutoMovement(null);
     }
-    if ((!teleportLoading.hidden && event.target !== element('teleport-reload'))||modeUi.death) return;
-    if (signEditor.open || audioSettings?.open || itemDocuments.isOpen() || storage.isOpen() || npcUi.isOpen()||
+    if ((!teleportLoading.hidden && event.target!==element('teleport-reload')) || modeUi.death) return;
+    if (signEditor.open || audioSettings?.open || itemDocuments.isOpen() || storage.isOpen() || npcUi.isOpen() ||
         modeUi.isOpen() || adminUi.isOpen() || soloDownloadUi.isOpen()) return;
-    if ((event.code === 'F5' || event.code === 'KeyY' || event.code === 'KeyU') && playing && !menuOpen()) {
+    if ((control==='perspective' || control==='orbit') && playing && !menuOpen()) {
       event.preventDefault();
       if (!spectator && !event.repeat) {
-        if (event.code === 'KeyU') toggleOrbit();
+        if (control==='orbit') toggleOrbit();
         else {
           if (orbitHeading) toggleOrbit();
           view.cyclePerspective();
@@ -2614,37 +2861,37 @@ function bindControls() {
       }
       return;
     }
-    if (creative.keydown(event) || creative.isOpen()) return;
-    if (social.keydown(event, playing)) return;
-    if (event.code === 'Enter' && entered && !playing && !menuOpen()) {
+    if (!pointer && (creative.keydown(event,control) || creative.isOpen())) return;
+    if (social.keydown(event,playing,control)) return;
+    if (event.code==='Enter' && entered && !playing && !menuOpen() && !formControl) {
       event.preventDefault();
       if (!event.repeat) button.click();
       return;
     }
-    if (event.code === 'KeyP' && modeUi.admin && playing && !menuOpen()) {
-      event.preventDefault();
-      if (!event.repeat) toggleSpectator();
-      return;
-    }
-    if (event.code === 'Escape' && entered) {
+    if (event.code==='Escape' && entered) {
       event.preventDefault();
       if (!event.repeat) {
         if (playing) {
           pause();
           setPlaying(false);
-        } else if (performance.now() - pointerReleasedAt > 150) {
-          resumeOnEscape = true;
-        }
+        } else if (performance.now()-pointerReleasedAt>150) resumeOnEscape=true;
       }
       return;
     }
-    if (!playing || orbitHeading) return;
-    if (!spectator && /^Digit[1-9]$/.test(event.code)) {
+    if (!playing || formControl || !control) return;
+    if (control==='spectator' && modeUi.admin && !menuOpen()) {
       event.preventDefault();
-      if (!event.repeat) creative.selectSlot(Number(event.code.slice(-1)) - 1);
+      if (!event.repeat) toggleSpectator();
       return;
     }
-    if (event.code === 'KeyI' && (!spectator || modeUi.admin)) {
+    if (orbitHeading) return;
+    const slot=slotForControl(control);
+    if (!spectator && slot>=0) {
+      event.preventDefault();
+      if (!event.repeat) creative.selectSlot(slot);
+      return;
+    }
+    if (control==='catalog' && (!spectator || modeUi.admin)) {
       event.preventDefault();
       if (!event.repeat) {
         if (creativeToggle.disabled) creative.openInventory();
@@ -2652,82 +2899,88 @@ function bindControls() {
       }
       return;
     }
-    if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.code)) event.preventDefault();
-    keys.add(event.code);
-    if (event.repeat) return;
-    if (event.code === 'Space') pressJump();
-    if (spectator) {
-      if (modeUi.admin && event.code==='KeyJ' && !event.repeat) creative.openInventory();
+    if (control==='inventory') {
+      event.preventDefault();
+      if (!event.repeat && (!spectator || modeUi.admin)) creative.openInventory();
       return;
     }
-    if (event.code === 'KeyF' && !resetting && !seat) {
-      if (!canFly()) { notice('В игровом режиме для полёта нужны крылья'); return; }
+    if (pointer || !ctrl && !alt && !event.metaKey || control==='drop') event.preventDefault();
+    keys.set(inputId,control);
+    if (event.repeat) return;
+    if (control==='jump') pressJump();
+    if (spectator) return;
+    if (control==='attack') return holdAttack(true);
+    if (control==='place') {
+      repeatPlacement=!watchActive;
+      nextPlacement=performance.now()+350;
+      void action('place',shift && Boolean(bagKind(inventoryStackAt(inventory.selected)?.key)));
+      return;
+    }
+    if (control==='flight' && !resetting && !seat) {
+      if (!canFly()) {notice('В игровом режиме для полёта нужны крылья'); return;}
       const previous=flying;
       setFlight(!previous);
       if (flying!==previous) rememberFlight(flying);
     }
-    if (event.code === 'KeyM') { event.preventDefault(); void magicTeleport(); }
-    if (event.code === 'KeyV' && !resetting && !acting && !flying && !seat) {
-      if (crawlRequested) crawlRequested = false;
-      else if (movement.setStance(position,'crawl') === 'crawl') {
-        crawlRequested = true;
-        touchCrouching = false;
+    if (control==='teleportAbility') void magicTeleport();
+    if (control==='crawl' && !resetting && !acting && !flying && !seat) {
+      if (crawlRequested) crawlRequested=false;
+      else if (movement.setStance(position,'crawl')==='crawl') {
+        crawlRequested=true;
+        touchCrouching=false;
         recordPosition(position);
       }
     }
-    if (event.code === 'KeyK' && !resetting && !acting && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      if (!event.shiftKey) toggleChisel();
+    if (control==='chisel' && !resetting && !acting && !ctrl && !alt && !event.metaKey) {
+      if (!shift) toggleChisel();
       else if (modeUi.creative) openChiselWheel();
       else toggleChiselSize();
       return;
     }
-    if (event.code === 'KeyJ') creative.openInventory();
-    if (event.code === 'KeyN' && !event.ctrlKey&&!event.altKey&&!event.metaKey && hasOffhand()) {
-      event.preventDefault();
-      void swapHands();
-    }
-    if (['KeyB','KeyZ'].includes(event.code)&&!flying&&!seat&&movement.grounded&&movement.stance==='stand') {
-      const id=event.code==='KeyB'?'wave':'dance';
-      emote=emote?.id===id ? null : {id,started:Date.now()};
+    if (control==='swapHands' && !ctrl && !alt && !event.metaKey && hasOffhand()) void swapHands();
+    if ((control==='wave' || control==='dance') && !flying && !seat && movement.grounded && movement.stance==='stand') {
+      emote=emote?.id===control ? null : {id:control,started:Date.now()};
       presenceDirty=true;
     }
-    if (event.code === 'KeyQ') {
-      event.preventDefault();
-      if (inventory.slots[inventory.selected]) void inventoryAction('drop_item',{yaw:heading.yaw,all:event.ctrlKey,eye:view.eyeOffset()});
+    if (control==='drop' && inventory.slots[inventory.selected]) {
+      void inventoryAction('drop_item',{yaw:heading.yaw,all:ctrl,eye:view.eyeOffset()});
     }
-    if (event.code === 'KeyC' && !flying && !seat && !resetting) {
-      crouchUntil = performance.now() + 180;
+    if (control==='crouch' && !flying && !seat && !resetting) {
+      crouchUntil=performance.now()+180;
       pickUpNearbyItem();
     }
-    if (event.code === 'KeyX' && !flying && !acting && !resetting && (!seat || seat.kind === 'ground')) {
-      event.preventDefault();
-      void toggleSeat(seat?.kind !== 'ground');
+    if (control==='sit' && !flying && !acting && !resetting && (!seat || seat.kind==='ground')) {
+      void toggleSeat(seat?.kind!=='ground');
     }
-    if (event.code === 'KeyO') action('copy');
-    if (event.code === 'KeyR') cyclePlacement();
-    if (event.code === 'KeyE') {
-      event.preventDefault();
-      interact(event.shiftKey);
-    }
-  });
-  document.addEventListener('keyup', event => {
-    keys.delete(event.code);
-    if (chiselWheel.active && ['KeyK','ShiftLeft','ShiftRight'].includes(event.code)) {
+    if (control==='copy') void action('copy',false,pointer || Object.hasOwn(keyBindings,'copy'));
+    if (control==='rotate') cyclePlacement();
+    if (control==='interact') interact(shift);
+  }
+
+  function controlUp(event,input) {
+    const inputId=touchKeyEvents.has(event) ? 'touch:'+input : input;
+    const pressed=keys.get(inputId);
+    keys.delete(inputId);
+    if (chiselWheel.active && (pressed==='chisel' || input==='ShiftLeft' || input==='ShiftRight')) {
       chiselWheel.release();
       return;
     }
-    if (event.code==='Space') movement?.releaseJumpCharge();
-    social.keyup(event);
-    if (event.code === 'Escape' && resumeOnEscape) {
-      resumeOnEscape = false;
+    if (pressed==='jump' && !heldControl('jump')) movement?.releaseJumpCharge();
+    if (pressed==='attack' && !heldControl('attack')) holdAttack(false);
+    if (pressed==='place' && !heldControl('place')) {
+      repeatPlacement=false;
+      finishBow(true);
+    }
+    social.keyup(event,pressed ?? actionForInput(event,input));
+    if (event.code==='Escape' && resumeOnEscape) {
+      resumeOnEscape=false;
       resume();
     }
-  });
-  document.addEventListener('mouseup', event => {
-    if (event.button === 0) nextAttack = Infinity;
-    if (event.button === 2) { repeatPlacement = false;finishBow(true); }
-  }, {capture:true});
+  }
+
+  document.addEventListener('keydown',event=>controlDown(event,event.code));
+  document.addEventListener('keyup',event=>controlUp(event,event.code));
+  document.addEventListener('mouseup',event=>controlUp(event,'Mouse'+event.button),{capture:true});
   window.addEventListener('blur', () => {
     chiselWheel.cancel();
     finishBow(false);
@@ -2746,13 +2999,7 @@ function bindControls() {
     }
     if (document.pointerLockElement !== canvas) { resume(); return; }
     if (orbitHeading) return;
-    if (event.button === 2) {
-      repeatPlacement = !spectator;
-      nextPlacement = performance.now() + 350;
-      action('place',event.shiftKey && Boolean(bagKind(inventoryStackAt(inventory.selected)?.key)));
-    }
-    if (event.button === 0) holdAttack(true);
-    if (event.button === 1) action('copy',false,true);
+    controlDown(event,'Mouse'+event.button,true);
   });
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   document.addEventListener('wheel',event=>{
@@ -2781,8 +3028,11 @@ function bindControls() {
   if (touchMode) touchControls=bindTouchControls({element,stick,
     enabled:()=>playing&&!menuOpen()&&teleportLoading.hidden&&!modeUi.death&&!chiselWheel.active,
     shapeWheel:{enabled:canChooseChiselShape,open:openChiselWheel},
-    sendKey:(code,pressed,modifiers)=>document.dispatchEvent(new KeyboardEvent(pressed?'keydown':'keyup',
-      {code,cancelable:true,...modifiers})),
+    sendKey:(code,pressed,modifiers)=>{
+      const event=new KeyboardEvent(pressed?'keydown':'keyup',{code,cancelable:true,...modifiers});
+      touchKeyEvents.add(event);
+      document.dispatchEvent(event);
+    },
     crouch() {
       if (flying || seat || spectator || resetting || orbitHeading) return;
       touchCrouching=!touchCrouching;
@@ -2790,6 +3040,7 @@ function bindControls() {
       pickUpNearbyItem();
     },
     use(sneaking) {
+      if (watchActive) return interact(sneaking);
       const kind=!chiseling && bagKind(inventoryStackAt(inventory.selected)?.key);
       if (kind) {
         if (kind==='seed' || !bagSneaking(sneaking)) void openBag();
@@ -2802,7 +3053,7 @@ function bindControls() {
     attack:holdAttack,
     repeat(held,released) {
       if (!held) finishBow(released);
-      repeatPlacement=held&&!spectator;
+      repeatPlacement=held&&!spectator&&!watchActive;
       if (held) nextPlacement=performance.now()+350;
     },
     pause() { pause(); setPlaying(false); },
@@ -3132,7 +3383,8 @@ function initializeStartupSession() {
   multiplayer=!sessionBody.access?.singlePlayer;
   if (multiplayer && sessionBody.access?.authenticated) startupDiagnostics.enable(sessionBody.playerDiagnostics?.serverAt);
   profileUid=sessionBody.access?.uid ?? sessionBody.playerId;
-  social.setChatProfile(profileUid);
+  setKeyBindings(sessionBody.controls?.bindings ?? {},{refreshSettings:true});
+  social.setChatProfile(profileUid,sessionBody.profile?.id);
   audio.setDefaultAltitudeMusic(sessionBody.altitudeMusic);
   soloStreaming=Boolean(sessionBody.soloDownload);
   soloDownloadUi.enable(soloStreaming);
@@ -3183,7 +3435,8 @@ async function createStartupWorld() {
   world.boatTexture = session.boatTexture === true;
   world.models = Object.fromEntries(startupModels);
   const p = session.position;
-  const [x, y, z] = session.spawn || manifest.spawn;
+  worldSpawn=session.spawn ?? manifest.spawn;
+  const [x,y,z]=worldSpawn;
   position = p ? {...p} : {x, y, z};
   movement = new Movement(world);
   movement.stance = session.stance ?? 'stand';
@@ -3192,16 +3445,21 @@ async function createStartupWorld() {
   touchCrouching = touchMode && movement.stance === 'crouch';
   view = new Display(surface, world, session.dayTick,{mobile:touchMode,
     lowDevice,terrainNetwork,persistentTerrain:Boolean(worldCheckpoint),altitudeBuild});
+  worldActivity=new WorldActivityEffects(view.scene);
   startupModels.clear();
   creativeAvailable = session.creative;
   profile.initialize(session.profile);
   if (session.sounds) void audio.load();
   restoreNightVision(session.nightVision);
   modeUi.update(session.gameMode);
+  void syncWatchMode();
   applyPonyTraits(session);
   if (new URLSearchParams(location.search).get('occlusion') === '1') view.setOcclusion(true);
   if (session.seat) setSeat(session.seat, p,session.stance);
-  if (session.time) view.setWorldTime(session.time);
+  if (session.time) {
+    view.setWorldTime(session.time);
+    social.clockState(session.time);
+  }
   const weather=session.weatherSettings??session.weather;
   if (weather) updateWeather(weather);
   const reportLocalError = session.access?.singlePlayer && recordLocalDiagnostics(view.renderer.domElement,()=>({
@@ -3237,7 +3495,7 @@ function startScene() {
   globalThis.honeymoon = Object.freeze({
     stats: () => ({...metrics, ...view.statistics(), residentChunks:world.chunks.size, streaming:nearbyStream?.status(),
       revision: worldRevision, position: {...position}, localActionSwing, seat, audio:audio.stats(),
-      potionEffects,bowDraw:bowGauge?.hidden===false?(bowGauge.value/1000):0,
+      potionEffects,bowDraw:bowGauge?.hidden===false?(bowGauge.value/1000):0,reviveSparkles:worldActivity?.shields.size??0,
       terrainPreload:terrainPreload?.status(),
       terrainNetwork:terrainNetwork.status(),
       flying, spectator, autoMovement, stance:movement.stance, body:movement.body, chiseling, chiselMaterial,

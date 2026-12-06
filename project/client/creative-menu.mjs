@@ -1,7 +1,8 @@
 import {arrangeCreativeCatalog} from './creative-layout.mjs';
 import {equipmentLabels, ponyEquipment} from '../world/pony-armor.mjs';
 import {bagKind,itemStackLimit,offhandSlot} from '../world/item-stack.mjs';
-import {bookType,stackType,writtenBookInfo} from '../world/item-text.mjs';
+import {creativeDefaultNbt,nativeItemTooltip} from '../world/native-item-tooltip.mjs';
+import {bookType,itemName,plainMinecraftText,stackType,writtenBookInfo} from '../world/item-text.mjs';
 import {iconSignature,inventoryItemEntry,pendingItemIcon} from './creative-icons.mjs';
 import {updateItemTooltip} from './item-tooltip.mjs';
 
@@ -13,9 +14,10 @@ const normalized = text => String(text ?? '').normalize('NFKC').toLocaleLowerCas
 const maxStack = entry => itemStackLimit(entry?.key);
 
 function cardData({entry,icon,code}) {
-  const name = entry.name || entry.english || entry.key;
+  const name = plainMinecraftText(itemName({nbt:creativeDefaultNbt(entry)})) || entry.name || entry.english || entry.key;
   return {entry,icon,name,code,
-    search:normalized([name,entry.english,entry.mod,entry.key,icon.name,icon.key,code,entry.variant].filter(Boolean).join(' '))};
+    search:normalized([name,entry.english,entry.mod,entry.key,icon.name,icon.key,code,entry.variant,
+      ...nativeItemTooltip(null,entry,name)].filter(Boolean).join(' '))};
 }
 
 export function createCreativeMenu({load,choose,select,move,clone,trash,drop,pause,resume,notice,icon,preview,editItem,readBook,openBag,swap,canCopy=()=>true}) {
@@ -116,7 +118,8 @@ export function createCreativeMenu({load,choose,select,move,clone,trash,drop,pau
     }
     if (source.entry) {
       const {entry} = source;
-      const same = target?.key === entry.key && !target.copied && !target.nbt && !target.legacyNbt;
+      const same = target?.key === entry.key && !target.copied && !target.legacyNbt &&
+        stackType({nbt:target.nbt}) === stackType({nbt:creativeDefaultNbt(entry)});
       const count = Math.min(amount + (same ? target.count : 0),maxStack(entry));
       const added = count - (same ? target.count : 0);
       if (added <= 0) return;
@@ -577,33 +580,33 @@ export function createCreativeMenu({load,choose,select,move,clone,trash,drop,pau
     scrollHotbar(direction) {
       if (direction) return selectSlot(((requestedSlot ?? state.selected)+Math.sign(direction)+columns)%columns);
     },
-    keydown(event) {
+    keydown(event,control) {
       if (!dialog.open) return false;
-      if (event.code === 'KeyN' && storageMode() && offhandAvailable && !event.ctrlKey&&!event.altKey&&!event.metaKey) {
+      if (control === 'swapHands' && storageMode() && offhandAvailable && !event.ctrlKey&&!event.altKey&&!event.metaKey) {
         event.preventDefault();
         if (!event.repeat) { setPicked(null); void request(swap,true); }
         return true;
       }
-      if (event.code === 'Escape' || ['KeyI','KeyB'].includes(event.code) && event.target !== search) {
+      if (event.code === 'Escape' || ['catalog','inventory','wave'].includes(control) && event.target !== search) {
         event.preventDefault();
         close();
       }
       if (event.target === search) return true;
       const source = picked ?? underCursor;
-      if (source && event.code === 'KeyQ') {
+      if (source && control === 'drop') {
         event.preventDefault();
         if (event.repeat) return true;
         dropSource(source,event.ctrlKey);
         if (source === picked) setPicked(!event.ctrlKey && picked.count > 1 ? {...picked,count:picked.count-1} : null);
       }
-      if (source && event.code === 'Delete') {
+      if (source && !control && event.code === 'Delete') {
         event.preventDefault();
         discard(source);
         setPicked(null);
       }
-      if (source && /^Digit[1-9]$/.test(event.code)) {
+      if (source && /^hotbar[1-9]$/.test(control ?? '')) {
         event.preventDefault();
-        const slot = Number(event.code.slice(-1)) - 1;
+        const slot = Number(control.slice(-1)) - 1;
         if (source === picked) void transferTo(source,slot);
         else if (source.entry) void transferTo({entry:source.entry,count:maxStack(source.entry)},slot);
         else if (slot !== source.slot) void request(move,source.slot,slot);

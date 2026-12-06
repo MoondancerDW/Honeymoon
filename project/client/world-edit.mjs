@@ -123,11 +123,11 @@ export function createWorldEdit({scene,enabled,getState,send,apply,notice}) {
     return act({action:'select',corner:type==='remove'?1:2,x,y,z,hit});
   }
 
-  function hint(touch=false) {
+  function hint(touch=false,{attack='ЛКМ',place='ПКМ',copy='СКМ'}={}) {
     const [a,b]=selection.map(coords);
     const count=a&&b?a.reduce((volume,n,index)=>volume*(Math.abs(n-b[index])+1),1):0;
     return count?'WorldEdit · выделено '+count.toLocaleString('ru')+(limit&&count>limit?' · превышен лимит':'') :
-      (touch?'WorldEdit · − и + — углы · Копия — сброс':'WorldEdit · ЛКМ и ПКМ — углы · СКМ — сброс');
+      (touch?'WorldEdit · − и + — углы · Копия — сброс':`WorldEdit · ${attack} и ${place} — углы · ${copy} — сброс`);
   }
 
   return {frame,tool,hint,command:command=>act({action:'command',command})};

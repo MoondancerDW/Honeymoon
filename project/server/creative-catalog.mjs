@@ -1,3 +1,4 @@
+import {creativeDefaultNbt} from '../world/native-item-tooltip.mjs';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -100,13 +101,14 @@ export function readCreativeCatalog(generated, project = fileURLToPath(new URL('
   for (const entry of vanillaReleaseBlocks) if (!captured.has(entry.key)) catalog.entries.push({...entry});
   const extra = new Map([minecart,frame,invisibleFrame,boat,npcWand,painting,...placeableProps,...vanillaReleaseItems]
     .map(item => [item.key,{...item}]));
-  for (const {id,damage,name,english,mod} of flatItems) {
+  for (const {id,damage,name,english,mod,nbt} of flatItems) {
     if (!Number.isInteger(id) || id < 1 || id > 32767 || !Number.isInteger(damage) || damage < 0 || damage > 32767 ||
         typeof name !== 'string' || !name) continue;
     const key = 'creative:' + id + ':' + damage;
     const blockKey=itemPlacementCells.get(key);
     if (!extra.has(key) && (blockKey || !captured.has(key))) extra.set(key,{key,id,damage,name,english,mod,kind:blockKey?'block-item':'flat-item',
-      ...consumableName(id,damage),...(blockKey&&{blockKey}),category:'items',technical:false,placeable:true});
+      ...consumableName(id,damage),...(blockKey&&{blockKey}),...(nbt && {nbt}),
+      category:'items',technical:false,placeable:true});
   }
   addRedPowerCraftVariants(catalog, captured, extra);
   catalog.entries.push(...extra.values());
@@ -116,6 +118,8 @@ export function readCreativeCatalog(generated, project = fileURLToPath(new URL('
   for (const entry of catalog.entries) {
     const fixtureName=lightingPlacementName(entry.id,entry.meta);
     if (fixtureName) entry.name=fixtureName;
+    const defaults=creativeDefaultNbt(entry);
+    if (defaults) entry.nbt=defaults;
     if (extra.has(entry.key)) {
       items.set(entry.key, entry);
       continue;
@@ -138,7 +142,10 @@ export function readCreativeCatalog(generated, project = fileURLToPath(new URL('
       const logic = entry.kind === 'logic' && key === `legacy:753:${entry.damage >> 8}` && entry.damage <= 1024;
       if (!validLamp && !wire && !logic && !tube && !jacket && !part) entry.placeable = false;
       if (entry.placeable !== false) items.set(entry.key, {...entry, part});
-    } else if (entry.placeable !== false) placeable.add(key);
+    } else if (entry.placeable !== false) {
+      placeable.add(key);
+      if (defaults) items.set(entry.key,{...entry,blockKey:key});
+    }
   }
   if (catalog.counts) {
     catalog.counts.entries = catalog.entries.length;

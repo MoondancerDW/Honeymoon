@@ -1,25 +1,17 @@
-import {bookPageLimit,bookPages,bookPagesLimit,bookTitleLimit,bookType,formatColors,itemLore,itemName,itemNameLimit,
-  loreLimit,minecraftTextRuns,plainMinecraftText,stackRevision,writtenBookInfo} from '../world/item-text.mjs';
+import {bookPageLimit,bookPages,bookPagesLimit,bookTitleLimit,bookType,formatColors,itemNameLimit,
+  itemTooltipParts,loreLimit,plainMinecraftText,stackRevision,writtenBookInfo} from '../world/item-text.mjs';
+import {formattedItemLines,formatItemSelection,unapprovedItemStar} from './item-text-format.mjs';
 
-function drawText(target,text) {
-  const spans=minecraftTextRuns(text).map(run=>{
-    const span=document.createElement('span');
-    span.textContent=run.obfuscated ? run.text.replace(/[^\s]/g,'▰') : run.text;
-    if (run.color) span.style.color=run.color;
-    if (run.bold) span.style.fontWeight='700';
-    if (run.italic) span.style.fontStyle='italic';
-    if (run.underline || run.strike) span.style.textDecoration=[run.underline&&'underline',run.strike&&'line-through'].filter(Boolean).join(' ');
-    return span;
-  });
-  target.replaceChildren(...spans);
-}
+const colorLabels=['Чёрный','Тёмно-синий','Тёмно-зелёный','Тёмно-бирюзовый','Тёмно-красный','Тёмно-фиолетовый',
+  'Золотой','Серый','Тёмно-серый','Синий','Зелёный','Бирюзовый','Красный','Розовый','Жёлтый','Белый'];
 
-export function createItemDocuments({stackAt,act,pause,resume}) {
+export function createItemDocuments({stackAt,describeItem,act,pause,resume}) {
   const find=id=>document.getElementById(id);
   const dialog=find('item-document'), form=find('item-document-form');
   const heading=find('item-document-title'), error=find('item-document-error');
   const details=find('item-details'), name=find('item-display-name'), lore=find('item-lore');
   const preview=find('item-text-preview'), format=find('item-format');
+  const enchantments=find('item-text-enchantments'), enchantmentList=enchantments.querySelector('ul');
   const book=find('book-details'), body=find('book-page'), title=find('book-title');
   const signing=find('book-signing'), submit=find('item-document-submit');
   const author=find('book-author'), number=find('book-number');
@@ -29,24 +21,21 @@ export function createItemDocuments({stackAt,act,pause,resume}) {
   title.maxLength=bookTitleLimit;
   let editor, focus=name, timer, queued=Promise.resolve(true);
 
-  for (const [code,label] of formatColors.map((color,index)=>[index.toString(16),color]).concat([
+  for (const [code,label,color] of formatColors.map((color,index)=>[index.toString(16),colorLabels[index],color]).concat([
     ['l','Жирный'],['o','Курсив'],['n','Подчёркнутый'],['m','Зачёркнутый'],['k','Искажённый'],['r','Сброс стиля'],
   ])) {
     const button=document.createElement('button');
     button.type='button';
     button.title=label;
     button.setAttribute('aria-label',label);
-    if (label.startsWith('#')) {
-      button.style.backgroundColor=label;
+    button.dataset.formatCode=code;
+    if (color) {
+      button.style.backgroundColor=color;
       button.className='text-color';
     } else button.textContent=label;
     button.addEventListener('mousedown',event=>event.preventDefault());
     button.addEventListener('click',()=>{
-      const {selectionStart:start,selectionEnd:end,value,maxLength}=focus;
-      const selected=value.slice(start,end);
-      const insertion='§'+code+selected+(selected&&code!=='r'?'§r':'');
-      if (value.length-(end-start)+insertion.length>maxLength) return;
-      focus.setRangeText(insertion,start,end,selected?'select':'end');
+      formatItemSelection(focus,code);
       focus.focus();
       repaint();
     });
@@ -54,7 +43,11 @@ export function createItemDocuments({stackAt,act,pause,resume}) {
   }
 
   function repaint() {
-    drawText(preview,[name.value,lore.value].filter(Boolean).join('\n'));
+    const lines=[...(name.value ? [name.value] : []),...(lore.value ? lore.value.split('\n') : [])];
+    const parts=[formattedItemLines(lines)];
+    preview.classList.toggle('has-unapproved-item-text',Boolean(editor?.unapproved));
+    if (editor?.unapproved) parts.unshift(unapprovedItemStar());
+    preview.replaceChildren(...parts);
   }
   for (const target of [name,lore]) {
     target.addEventListener('focus',()=>{focus=target;});
@@ -78,9 +71,19 @@ export function createItemDocuments({stackAt,act,pause,resume}) {
   function openItem(slot) {
     if (!reset(slot,'item',false)) return;
     const stack=stackAt(slot);
+    const entry=describeItem(stack);
+    const {name:displayName,lore:displayLore,enchantments:ench,unapproved}=itemTooltipParts(stack,entry.defaultName ?? entry.name,{entry,withLore:true});
     heading.textContent='Название и описание';
-    name.value=itemName(stack);
-    lore.value=itemLore(stack).join('\n');
+    name.value=displayName;
+    lore.value=displayLore.join('\n');
+    editor.initial={name:name.value,lore:lore.value};
+    editor.unapproved=unapproved;
+    enchantmentList.replaceChildren(...ench.map(text=>{
+      const row=document.createElement('li');
+      row.textContent=text;
+      return row;
+    }));
+    enchantments.hidden=!ench.length;
     focus=name;
     repaint();
     dialog.showModal();
@@ -159,28 +162,32 @@ export function createItemDocuments({stackAt,act,pause,resume}) {
     name.focus();
   });
   async function close() {
-    if (!dialog.open || !await flush()) return;
-    const fromWorld=editor.fromWorld;
+    const current=editor;
+    if (!dialog.open || !current || !await flush() || editor!==current) return;
     editor=undefined;
+    preview.replaceChildren();
     dialog.close();
-    if (fromWorld) resume();
+    if (current.fromWorld) resume();
   }
   find('item-document-close').addEventListener('click',()=>void close());
   dialog.addEventListener('cancel',event=>{event.preventDefault();void close();});
   form.addEventListener('submit',async event=>{
     event.preventDefault();
-    if (!editor || editor.mode==='signed') return;
-    const mode=editor.mode;
+    const current=editor;
+    if (!current || current.mode==='signed') return;
+    const {mode}=current;
     if (mode==='draft' && !title.value.trim()) {
       title.focus();
       return;
     }
     submit.disabled=true;
     try {
-      if (!await flush()) return;
-      const saved=mode==='item' ?
-        await transmit('inventory_annotate',{name:name.value,lore:lore.value.split('\n')}) :
-        await transmit('inventory_book_sign',{title:title.value});
+      if (!await flush() || editor!==current) return;
+      const saved=mode==='item' ? await transmit('inventory_annotate',{
+        ...(name.value!==current.initial.name && {name:name.value}),
+        ...(lore.value!==current.initial.lore && {lore:lore.value ? lore.value.split('\n') : []}),
+      },current) : await transmit('inventory_book_sign',{title:title.value},current);
+      if (editor!==current) return;
       if (saved) await close();
       else error.textContent='Изменения не приняты. Проверьте выбранный предмет и текст.';
     } finally { submit.disabled=false; }

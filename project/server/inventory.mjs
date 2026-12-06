@@ -1,8 +1,9 @@
+import {creativeDefaultNbt} from '../world/native-item-tooltip.mjs';
 import {RequestError} from './errors.mjs';
 import {equipmentLabels, ponyEquipment} from '../world/pony-armor.mjs';
 import {itemStackLimit,itemStackPortion,offhandSlot} from '../world/item-stack.mjs';
-import {bookPageLimit,bookPages,bookPagesLimit,bookTitleLimit,bookType,itemNameLimit,loreLimit,loreLineLimit,
-  stackRevision,stackType,writtenBook} from '../world/item-text.mjs';
+import {bookPageLimit,bookPages,bookPagesLimit,bookTitleLimit,bookType,editableItemText,itemNameLimit,
+  itemTextUnapproved,loreLimit,loreLineLimit,stackRevision,stackType,writtenBook} from '../world/item-text.mjs';
 
 const inventorySize = 36;
 const hotbarSize = 9;
@@ -43,11 +44,13 @@ export function inventoryInput(body, input) {
     if (!anySlot(slot) || !/^[\da-f]{16}$/.test(body.expected??'')) throw new RequestError(400,'invalid_inventory_slot');
     const document={...input,slot,expected:body.expected};
     if (type==='inventory_annotate') {
-      if (!validText(body.name,itemNameLimit) || !Array.isArray(body.lore) || body.lore.length>loreLineLimit ||
-          body.lore.some(line=>!validText(line,loreLimit)) || body.lore.join('\n').length>loreLimit) {
+      const {name,lore}=body;
+      if (name!==undefined && !validText(name,itemNameLimit) ||
+          lore!==undefined && (!Array.isArray(lore) || lore.length>loreLineLimit ||
+            lore.some(line=>!validText(line,loreLimit)) || lore.join('\n').length>loreLimit)) {
         throw new RequestError(400,'invalid_item_text');
       }
-      return {...document,name:body.name,lore:body.lore};
+      return {...document,...(name!==undefined && {name}),...(lore!==undefined && {lore})};
     }
     if (type==='inventory_book_sign') {
       if (!validText(body.title,bookTitleLimit) || !body.title.trim()) throw new RequestError(400,'invalid_book_title');
@@ -65,7 +68,9 @@ export function inventoryInput(body, input) {
   return {...input, slot, key, count:count ?? 1};
 }
 
-export function createInventory(store, creativeBlocks, creativeItems, {canOffhand = () => false} = {}) {
+export function createInventory(store, creativeBlocks, creativeItems, {
+  canOffhand = () => false, canApproveText = () => false, itemLabel = key => creativeItems.get(key)?.name,
+} = {}) {
   const read = player => {
     const stored = player && store.getState(moduleName, player, 'slots')?.value;
     return {slots:stored?.slots ?? Array(inventorySize).fill(null), selected:stored?.selected ?? 0,
@@ -77,10 +82,14 @@ export function createInventory(store, creativeBlocks, creativeItems, {canOffhan
   };
 
   function creativeStack(key, count) {
-    if (creativeBlocks.has(key)) return {key, cell:key, count};
     const entry = creativeItems.get(key);
-    if (!entry) throw new RequestError(400, 'unknown_cell_type');
+    if (!entry) {
+      if (creativeBlocks.has(key)) return {key, cell:key, count};
+      throw new RequestError(400, 'unknown_cell_type');
+    }
+    const nbt=creativeDefaultNbt(entry);
     return {key, count:Math.min(count,itemStackLimit(key)), ...(entry.blockKey && {cell:entry.blockKey}),
+      ...(nbt && {nbt:structuredClone(nbt)}),
       ...(entry.part && {part:entry.part, pattern:entry.part.pattern})};
   }
 
@@ -159,33 +168,68 @@ export function createInventory(store, creativeBlocks, creativeItems, {canOffhan
     setStack(state,to,itemStackPortion(source,Math.min(limit,(target?.count??0)+(count??limit))));
   }
 
+  function replaceDisplay(stack,display) {
+    const nbt={...stack.nbt};
+    if (Object.keys(display).length) nbt.display=display;
+    else delete nbt.display;
+    const updated={...stack};
+    if (Object.keys(nbt).length) updated.nbt=nbt;
+    else delete updated.nbt;
+    return updated;
+  }
+
+  function approveStack(stack) {
+    const display={...stack.nbt.display};
+    delete display.HoneymoonUnapproved;
+    return replaceDisplay(stack,display);
+  }
+
+  function annotate(player,stack,{name,lore}) {
+    const entry=creativeItems.get(stack.key);
+    const previous=editableItemText(stack,stack.name ?? itemLabel(stack.key) ?? stack.key,entry);
+    const changed=name!==undefined && name!==previous.name || lore!==undefined &&
+      (lore.length!==previous.lore.length || lore.some((line,index)=>line!==previous.lore[index]));
+    const approved=canApproveText(player);
+    if (!changed) return approved && itemTextUnapproved(stack) ? approveStack(stack) : stack;
+    const display={...stack.nbt?.display,HoneymoonTextOverride:true};
+    if (name!==undefined || typeof display.Name==='string') display.Name=name ?? previous.name;
+    if (lore!==undefined || Array.isArray(display.Lore)) display.Lore=lore ?? previous.lore;
+    if (approved) delete display.HoneymoonUnapproved;
+    else display.HoneymoonUnapproved=true;
+    return replaceDisplay(stack,display);
+  }
+
   function updateDocument(player,state,input) {
     const {slot,expected,type}=input;
     const stack=stackAt(state,slot);
     if (!stack || stackRevision(stack)!==expected) throw new RequestError(409,'stale_inventory_item',{inventory:state});
-    const nbt={...stack.nbt};
     if (type==='inventory_annotate') {
-      const display={...nbt.display};
-      if (input.name) display.Name=input.name; else delete display.Name;
-      if (input.lore.some(Boolean)) display.Lore=input.lore; else delete display.Lore;
-      if (Object.keys(display).length) nbt.display=display; else delete nbt.display;
-    } else {
-      if (bookType(stack)!=='draft') throw new RequestError(409,'book_already_signed');
-      if (type==='inventory_book_sign') {
-        nbt.title=input.title;
-        nbt.author=store.getProfile(player)?.nickname || 'Гость';
-        nbt.pages=bookPages(stack);
-        setStack(state,slot,{...stack,key:writtenBook,count:1,nbt,damage:0});
-        return;
-      }
-      const pages=[...bookPages(stack)];
-      while (pages.length<=input.page) pages.push('');
-      pages[input.page]=input.text;
-      nbt.pages=pages;
+      setStack(state,slot,annotate(player,stack,input));
+      return;
     }
-    const changed={...stack};
-    if (Object.keys(nbt).length) changed.nbt=nbt; else delete changed.nbt;
-    setStack(state,slot,changed);
+    if (bookType(stack)!=='draft') throw new RequestError(409,'book_already_signed');
+    const nbt={...stack.nbt};
+    if (type==='inventory_book_sign') {
+      nbt.title=input.title;
+      nbt.author=store.getProfile(player)?.nickname || 'Гость';
+      nbt.pages=bookPages(stack);
+      setStack(state,slot,{...stack,key:writtenBook,count:1,nbt,damage:0});
+      return;
+    }
+    const pages=[...bookPages(stack)];
+    while (pages.length<=input.page) pages.push('');
+    pages[input.page]=input.text;
+    setStack(state,slot,{...stack,nbt:{...nbt,pages}});
+  }
+
+  function approveText(player) {
+    if (!canApproveText(player)) throw new RequestError(403,'admin_required');
+    const state=read(player);
+    const stack=state.slots[state.selected];
+    if (!stack) throw new RequestError(409,'empty_inventory_slot');
+    if (!itemTextUnapproved(stack)) return {inventory:state,changed:false};
+    state.slots[state.selected]=approveStack(stack);
+    return {inventory:write(player,state),changed:true};
   }
 
   function edit(player, input) {
@@ -269,5 +313,5 @@ export function createInventory(store, creativeBlocks, creativeItems, {canOffhan
     const state = read(player);
     return state.slots[state.selected];
   }
-  return {read, edit, take, put, selected, copyToFreeSlot, replaceSelectedOne,replace:write,stackAt,setStack,accepts,insert};
+  return {read, edit, take, put, selected, copyToFreeSlot, replaceSelectedOne,replace:write,stackAt,setStack,accepts,insert,approveText};
 }

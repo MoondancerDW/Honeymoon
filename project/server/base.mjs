@@ -304,5 +304,6 @@ export function loadBase(directory, {cleanSnow = true, partial} = {}) {
   }
 
   return { manifest:{...manifest,bounds}, publicManifest, hash, catalog, inBounds, getCell, getEntity, publicChunk,
-    publicDecorations, hasPlayableChunk, worldCoverage };
+    publicDecorations, hasPlayableChunk, worldCoverage,
+    loadedTickSections(cx,cz) { return chunks.get(`${cx}.${cz}`)?.sections.keys() ?? []; } };
 }

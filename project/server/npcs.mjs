@@ -2,6 +2,7 @@ import {RequestError} from './errors.mjs';
 import {readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {createInventory} from './inventory.mjs';
+import {createAmbientMobs,loadAmbientModels} from './ambient-mobs.mjs';
 import {createNpcActors} from './npc-actors.mjs';
 import {createNpcEditor,npcEditorAuth} from './npc-editor.mjs';
 import {createNpcInteraction} from './npc-interaction.mjs';
@@ -30,6 +31,13 @@ export function createNpcs({generated,store,creativeBlocks,creativeItems,adminKe
   }
   const editor=createNpcEditor({original,auth,store,inBounds,onChange:id=>actors.clear(id)});
   const {definitions,shared}=editor;
+  const ambient=createAmbientMobs({base,store,now,random,worldTime,supported:loadAmbientModels(generated),
+    read:(x,y,z)=>game.worldEdit?.read({x,y,z})??base.getCell(x,y,z),
+    walk:game.npcWalk,prepareLoot:game.prepareNpcLoot});
+  const actorsById={
+    get:id=>definitions.get(id)??ambient.definitions.get(id),
+    *values() {yield*definitions.values();yield*ambient.definitions.values();},
+  };
   const sounds=new Set();
   if (generated) {
     try {
@@ -37,14 +45,14 @@ export function createNpcs({generated,store,creativeBlocks,creativeItems,adminKe
     } catch (error) { if (error.code!=='ENOENT') throw error; }
   }
   const actors=createNpcActors({
-    definitions,shared,now,random,damagePlayer,settleBed,
+    definitions:actorsById,shared,now,random,damagePlayer,settleBed,
     sound:song=>sounds.has(song)?`/generated/npcs/sound/${encodeURIComponent(song)}`:undefined,
     walk:(from,target,npc)=>game.npcWalk ? game.npcWalk(from,target,npc) : (inBounds(target)?target:undefined),
     visibility:(a,b)=>game.npcVisibility ? game.npcVisibility(a,b) : true,
   });
   const inventory=createInventory(store,creativeBlocks,creativeItems);
   const interactions=createNpcInteraction({
-    store,inventory,definitions,shared,actors,profile,now,random,teleportPlayer,healPlayer,prepareLoot:game.prepareNpcLoot,
+    store,inventory,definitions:actorsById,shared,actors,profile,now,random,teleportPlayer,healPlayer,prepareLoot:game.prepareNpcLoot,
     heldDamage:game.heldDamage,
     worldBounds:travelBounds,worldTick:()=>worldTime.snapshot().tick,
     near:(player,point,npc)=>game.npcReach ? game.npcReach(player,point,clamp(npc.scale,.35,2.5)) : near(player,point),
@@ -83,9 +91,14 @@ export function createNpcs({generated,store,creativeBlocks,creativeItems,adminKe
     action(player,body,cancelled) {
       const session=playerView(player);
       if (session.spectator) throw new RequestError(403,'spectator_action');
+      const creature=ambient.definitions.get(body.npcId);
+      if (creature && body.action!=='attack') return {npc:actors.view(creature),interaction:{closed:true}};
       return interactions.act(player,body,session.position,cancelled);
     },
-    tick:players=>{if (definitions.size) actors.tick(players);},
+    tick(players) {
+      ambient.prepare(players,actors);
+      if (definitions.size||ambient.definitions.size) actors.tick(players);
+    },
     leave:interactions.leave,
   };
 }

@@ -106,7 +106,7 @@
   padding: .55rem;
 }
 .touch #chat.expanded .chat-log { min-height: 0; max-height: min(42vh, 18rem); }
-.touch #chat:not(.expanded) li.recent:has(~ .recent:not(.chat-status, [hidden]) ~ .recent:not(.chat-status, [hidden])), .touch #chat:not(.expanded) li.chat-status { display: none; }
+.touch #chat:not(.expanded) li.recent:has(~ .recent:not(.chat-status, [hidden]) ~ .recent:not(.chat-status, [hidden])), .touch #chat:not(.expanded) li.chat-status:not(.watch-preview) { display: none; }
 .touch #chat:not(.expanded) li { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .touch:has(#chat.expanded) #touch, .touch:has(#chat.expanded) .bottom { display: none; }
 

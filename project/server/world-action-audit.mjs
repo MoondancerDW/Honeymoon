@@ -7,7 +7,7 @@ import {isMicroblockCell} from '../world/microblocks.mjs';
 import {decodeVoxels,voxelKey,VOXEL_COUNT} from '../world/voxel-chisel.mjs';
 
 const editTypes=new Set(['place','remove','place_part','remove_part','remove_microblocks','place_voxel','remove_voxel',
-  'place_liquid','remove_liquid','scoop_liquid','bag_plant','world_edit']);
+  'place_liquid','remove_liquid','scoop_liquid','bag_plant','plant_seed','world_edit']);
 const coords=({x,y,z})=>[x,y,z];
 const decorativeStorage={
   [flowerPot]:{type:'FlowerPot',title:'Цветочный горшок'},

@@ -44,8 +44,12 @@ function dyeArmor(items,dyes) {
 function cloneMaps(items) {
   const filled=items.find(({id})=>blankMapByFilled.has(id));
   if (!filled || items.length<2 || items.some(value=>value!==filled && value.id!==blankMapByFilled.get(filled.id))) return;
-  const name=filled.stack.nbt?.display?.Name;
-  return item(filled.id,items.length,filled.damage,typeof name==='string' ? {display:{Name:name}} : undefined);
+  const display=filled.stack.nbt?.display;
+  const nbt=typeof display?.Name==='string' ? {display:{Name:display.Name,
+    ...(display.HoneymoonTextOverride===true && {HoneymoonTextOverride:true}),
+    ...(display.HoneymoonUnapproved===true && {HoneymoonUnapproved:true}),
+  }} : undefined;
+  return item(filled.id,items.length,filled.damage,nbt);
 }
 
 function fireworks(items,dyes) {

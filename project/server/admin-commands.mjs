@@ -3,7 +3,7 @@ import {tickFromTime} from '../world/world-time.mjs';
 import {RequestError} from './errors.mjs';
 import {auditQuery} from './world-audit.mjs';
 
-const commandPattern = /^\/(tp|vanish|creative|time|weather|history)(?=\s|$)/iu;
+const commandPattern = /^\/(tp|vanish|creative|time|weather|history|approve)(?=\s|$)/iu;
 const forbiddenText = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u;
 const weatherOrder = ['clear','rain','cloudy','snow'];
 const weatherNames = {clear:'clear',rain:'rain',cloud:'cloudy',snow:'snow'};
@@ -78,7 +78,7 @@ function timeSettings(argument) {
 }
 
 export function createAdminCommands({
-  isAdmin, profiles, teleport, toggleSpectator, toggleCreative, setTime, getWeather, setWeather, readAudit,
+  isAdmin, profiles, teleport, toggleSpectator, toggleCreative, setTime, getWeather, setWeather, readAudit, approveItemText,
 }) {
   return {
     async execute(actor, message) {
@@ -87,10 +87,18 @@ export function createAdminCommands({
       const match = commandPattern.exec(text);
       if (!match) return null;
       const command = match[1].toLowerCase();
-      if (!isAdmin(actor)) return {command};
+      if (!isAdmin(actor)) {
+        if (command==='approve') throw new RequestError(403,'admin_required');
+        return {command};
+      }
       if (limitChatText(text) !== text || forbiddenText.test(text)) invalidCommand();
       const argument = text.slice(match[0].length).trim();
 
+      if (command==='approve') {
+        if (argument) invalidCommand();
+        const result=approveItemText(actor);
+        return {command,result,feedback:result.changed?'Текст предмета одобрен':'Текст предмета уже одобрен'};
+      }
       if (command==='history' && readAudit) {
         const [x,y,z,before,...extra]=argument.split(/\s+/u);
         if (extra.length || !z) throw new RequestError(400,'invalid_audit_query');

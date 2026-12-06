@@ -118,7 +118,13 @@ test('unsupported red sand settles to the first solid floor as a persistent bloc
   const placed=action('place',point(5,3,7),{cell,yaw:0,against:point(6,3,7),hit:point(6,3.5,7.5)});
   assert.equal(placed.status,200,JSON.stringify(placed.output));
   assert.equal(advance(99),null);
-  const settled=advance(100);
-  assert.deepEqual(settled.changes.map(change=>[change.y,change.cell]),[[3,null],[1,cell]]);
+  const departed=advance(100);
+  assert.deepEqual(departed.changes.map(change=>[change.y,change.cell]),[[3,null]]);
+  const flight=departed.effects.find(effect=>effect.type==='falling-block');
+  assert.equal(flight.toY,1);
+  assert.ok(flight.duration>0);
+  assert.equal(advance(100+flight.duration-1),null);
+  const settled=advance(100+flight.duration);
+  assert.deepEqual(settled.changes.map(change=>[change.y,change.cell]),[[1,cell]]);
   assert.equal(store.getEdit(5,1,7).cell,cell);
 });

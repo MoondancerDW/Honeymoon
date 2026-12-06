@@ -3,6 +3,8 @@ import {doorItem,isDoor} from './doors.mjs';
 import {releaseBlock} from './vanilla-release.mjs';
 import {isChiselStair} from './placement-heading.mjs';
 import {isCandle,isTwilightCritter} from './placement-lighting.mjs';
+import {plantSapling} from './plant-life.mjs';
+import {modCropItems,modFruitItem} from './seed-plants.mjs';
 
 const toolGroups={
   pickaxe:[270,274,257,285,278], axe:[271,275,258,286,279],
@@ -34,7 +36,8 @@ export function meleeDamage(stack,entry) {
 
 export function hoedCell(cell,above) {
   const [id]=blockState(cell);
-  return [2,3].includes(id) && blockState(above)[0]===0 ? blockKey(60,0) : null;
+  return ([2,3].includes(id) || id===releaseBlock.dirt && blockState(cell)[1]!==2) &&
+    blockState(above)[0]===0 ? blockKey(60,0) : null;
 }
 
 function blockDropDamage(id,meta) {
@@ -48,10 +51,53 @@ function blockDropDamage(id,meta) {
   return 0;
 }
 
+const cropDrop=(id,count=1,meta=0)=>({key:`creative:${id}:${meta}`,count});
+
+function plantHarvest(id,meta,tool,stack) {
+  const enchantment=number=>stack?.nbt?.ench?.find?.(entry=>entry.id===number)?.lvl??0;
+  const fortune=Math.min(10,Math.max(0,enchantment(35)));
+  const make=(...drops)=>({drops});
+  if (id===18 && tool!=='shears' && !enchantment(33)) {
+    const variant=meta&3;
+    const drops=[];
+    if (Math.random()<1/Math.max(10,(variant===3?40:20)-(2<<fortune))) {
+      const key=blockKey(6,variant);
+      drops.push({key,cell:key,count:1});
+    }
+    if (!variant&&Math.random()<1/Math.max(40,200-(10<<fortune))) drops.push(cropDrop(260));
+    return {drops};
+  }
+  if (id===115) return make(cropDrop(372,meta>=3?2+Math.floor(Math.random()*3)+Math.floor(Math.random()*(fortune+1)):1));
+  if (id===127) return make(cropDrop(351,meta>>2>=2?3:1,3));
+  if (id===246) return meta>=5?make(cropDrop(9296,2),cropDrop(287)):make(cropDrop(9296));
+  if (id===59||id===104||id===105||id===141||id===142) {
+    const seed={59:295,104:361,105:362,141:391,142:392}[id];
+    const mature=meta>=7;
+    const extra=Array.from({length:3+fortune},()=>Math.floor(Math.random()*15)<=meta).filter(Boolean).length;
+    if (id===104||id===105) return extra?make(cropDrop(seed,extra)):make();
+    if (!mature) return make(cropDrop(seed));
+    if (id===59) return make(cropDrop(296),...(extra?[cropDrop(seed,extra)]:[]));
+    const poison=id===142&&Math.random()<.02;
+    return make(cropDrop(seed,1+extra),...(poison?[cropDrop(394)]:[]));
+  }
+  if (id===83) return make(cropDrop(338));
+  const mod=modCropItems(id);
+  if (mod) {
+    const [seed,item]=mod;
+    return make(cropDrop(seed,meta>=7?2:1),...(meta>=7&&item?[cropDrop(item)]:[]));
+  }
+  const fruit=modFruitItem(id);
+  if (fruit) return meta>=7?make(cropDrop(fruit)):make();
+}
+
 export function harvestRule(cell,stack,entry) {
   const [id,meta]=blockState(cell);
   const {tool,rank}=classifyTool(stack,entry);
   if (!id||indestructible.has(id)) return null;
+  const sapling=plantSapling(cell);
+  if (sapling) return releaseDrop(sapling.id,sapling.variant);
+  const plant=plantHarvest(id,meta,tool,stack);
+  if (plant) return plant;
   if (id===144) return {drops:[{key:`creative:397:${Math.min(4,Math.max(0,cell.object?.data?.SkullType|0))}`,count:1}]};
   if (id===49 && (tool!=='pickaxe'||rank<4)) return null;
   if ((rock.has(id)||id>=750&&id<=768||id>=2160&&id<=2180&&!soft.has(id)) &&

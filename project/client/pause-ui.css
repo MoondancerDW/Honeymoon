@@ -57,6 +57,24 @@
 
 #pause-world-quick { display: flex; align-items: center; gap: .4rem; min-width: 0; }
 #pause-clock-slot:not(:has(> #clock-form:not([hidden]))) { display: none; }
+#clock-form .clock-modes {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: .25rem;
+  max-width: 22rem;
+}
+#clock-form .clock-modes button {
+  min-height: 44px;
+  padding: .3rem .4rem;
+  font-size: .79rem;
+  white-space: normal;
+}
+#clock-form .clock-modes button[aria-pressed="true"] { border-color: var(--gold); color: var(--gold); }
+#clock-mode-time {
+  color: var(--gold);
+  font-size: 1.18rem;
+  font-variant-numeric: tabular-nums;
+}
 #pause-side :is(#pause-clock, #chat-toggle, #weather, #clock-form button) {
   min-height: 44px;
   padding: .35rem .5rem;
@@ -169,7 +187,7 @@
     box-shadow: none;
     font-size: .85rem;
   }
-  #pause-clock-slot > #clock-form > div { display: flex; gap: .35rem; flex-wrap: wrap; }
+  #pause-clock-slot > #clock-form > div:not(.clock-modes) { display: flex; gap: .35rem; flex-wrap: wrap; }
   #pause-chat-slot { display: flex; align-self: stretch; }
   #pause-chat-slot:has(> #chat.docked) > #chat-toggle { display: none; }
   #pause-chat-slot > #chat.docked {
@@ -201,7 +219,7 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
-  #pause-commands > #keys { margin: 0; background: #13232bf7; }
+  #pause-commands > #pause-command-guide { margin: 0; background: #13232bf7; }
 }
 
 #pause-menu:not([hidden]) {
@@ -293,11 +311,13 @@
 }
 
 .pause-destinations, .pause-actions, .pause-tabs, .pause-settings-list { display: grid; gap: .45rem; }
-.pause-destinations, .pause-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pause-destinations { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pause-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .pause-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #pause-home #admin-toggle { grid-column: 1 / -1; }
 .pause-destinations { margin-bottom: .8rem; }
 .pause-destinations [data-pause-section] { border-color: #a0bbc16b; }
+#pause-menu #settings-toggle { grid-column: 1 / -1; font-weight: 650; }
 #pause-menu [role=tab] { font-size: .86rem; }
 #pause-menu [role=tab][aria-selected="true"] {
   color: var(--gold);
@@ -306,7 +326,11 @@
   font-weight: 650;
 }
 
+#pause-settings { container-type: inline-size; }
 .pause-tabs { margin-bottom: .75rem; }
+@container (max-width: 24rem) {
+  .pause-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .pause-setting {
   display: flex;
   align-items: center;
@@ -330,6 +354,56 @@
 .cache-usage { color: #cbdadb; font-size: .84rem; }
 #game-cache-preload { justify-self: start; }
 
+.key-bindings-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: .35rem .65rem;
+  align-items: center;
+  padding: .45rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: #182b36;
+}
+#reset-key-bindings { grid-column: 2; grid-row: 1; }
+#key-binding-status {
+  grid-column: 1;
+  grid-row: 1;
+  margin: 0;
+  color: #d7e5e6;
+  font-size: .83rem;
+  overflow-wrap: anywhere;
+}
+.key-binding-capture-panel:not([hidden]) {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+#pause-menu #key-binding-capture { flex: 1 1 12rem; border-color: #cbb48d; color: var(--gold); }
+#pause-menu #key-binding-capture:focus-visible { outline: 2px solid #f1d8a3; outline-offset: -3px; }
+.key-binding-group h3 {
+  margin: .85rem 0 .35rem;
+  color: var(--gold);
+  font-size: .92rem;
+  font-weight: 650;
+}
+.key-binding-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(4.5rem, 8.5rem) minmax(3.75rem, auto);
+  gap: .4rem;
+  align-items: center;
+  padding: .2rem .4rem;
+  border-top: 1px solid #91adbb35;
+  font-size: .86rem;
+}
+.key-binding-row > span { overflow-wrap: anywhere; }
+#pause-menu .key-binding-row [data-binding-action] { color: #e7f2ef; background: #243b48; }
+#pause-menu .key-binding-row [data-binding-action][aria-pressed="true"] { color: var(--gold); }
+#pause-menu .key-binding-row [data-binding-reset] { font-size: .78rem; }
+
 #pause-profile .profile { margin: 0; max-width: none; }
 #pause-profile .pause-profile-note { min-height: 0; margin: .55rem 0 0; color: #c2d0d1; font-size: .82rem; }
 #pause-profile .skin-option { align-items: center; }
@@ -342,20 +416,24 @@
 #pause-world #npc-editor-toggle:disabled { display: none; }
 #pause-world #solo-world-switch { width: 100%; margin-top: .45rem; }
 
-#keys {
+:is(#keys, #pause-command-guide) {
   margin-top: .55rem;
   font-size: .85rem;
   border: 1px solid var(--line);
   border-radius: .45rem;
   background: #1c3039;
 }
-#keys > summary { align-content: center; padding: .45rem .65rem; cursor: pointer; font-weight: 600; }
-#keys > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
-#keys[open] { padding-bottom: .6rem; }
-#keys h2 { font-size: .9rem; margin: .65rem .6rem .35rem; }
-#keys dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .32rem .55rem; margin: 0 .6rem; }
-#keys dt { color: var(--gold); overflow-wrap: anywhere; }
-#keys dd { margin: 0; overflow-wrap: anywhere; }
+:is(#keys, #pause-command-guide) > summary { align-content: center; padding: .45rem .65rem; cursor: pointer; font-weight: 600; }
+:is(#keys, #pause-command-guide) > summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+:is(#keys, #pause-command-guide)[open] { padding-bottom: .6rem; }
+:is(#keys h2, #pause-command-guide h3) { font-size: .9rem; margin: .65rem .6rem .35rem; }
+:is(#keys, #pause-command-guide) dl { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .32rem .55rem; margin: 0 .6rem; }
+:is(#keys, #pause-command-guide) dt { color: var(--gold); overflow-wrap: anywhere; }
+:is(#keys, #pause-command-guide) dd { margin: 0; overflow-wrap: anywhere; }
+#pause-command-guide > dl { padding-top: .2rem; }
+#pause-command-guide section { margin-top: .7rem; border-top: 1px solid var(--line); }
+#pause-command-guide code { font-size: .79rem; }
+.touch #pause-command-guide > summary { min-height: 44px; }
 #keys .touch-guide { display: none; }
 .touch #keys .touch-guide { display: block; }
 #keys .context-keys:has(span:not([hidden])) {
@@ -367,6 +445,9 @@
   .pause-header, .pause-content, .pause-footer { padding-inline: .65rem; }
   #pause-menu button:where(:not(#play)) { padding-inline: .4rem; }
   .pause-destinations button { font-size: .88rem; }
+  .key-bindings-toolbar { grid-template-columns: 1fr; }
+  #reset-key-bindings, #key-binding-status { grid-column: 1; grid-row: auto; }
+  .key-binding-row { grid-template-columns: minmax(0, 1fr) minmax(4.2rem, 6.1rem) minmax(3.4rem, auto); }
 }
 
 @media (orientation: landscape) and (max-height: 500px) {

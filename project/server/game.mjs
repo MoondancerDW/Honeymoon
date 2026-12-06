@@ -11,7 +11,14 @@ import { createDroppedItems } from './dropped-items.mjs';
 import {createReleaseStorage} from './vanilla-release-storage.mjs';
 import {createFurnaces} from './furnaces.mjs';
 import {isFurnace} from '../world/furnace-rules.mjs';
-import {boneMeal,releaseSapling,releaseTree} from '../world/release-trees.mjs';
+import {boneMeal} from '../world/release-trees.mjs';
+import {logIds,plantSapling} from '../world/plant-life.mjs';
+import {isPlantTickCell,knownPlantSupport,markLeavesForDecay,planBoneMeal,planPlantTick} from './plant-ticks.mjs';
+import {createEnvironmentLight,createEnvironmentTicks,isEnvironmentTickCandidate} from './environment-ticks.mjs';
+import {createFallingBlocks,isFallingBlock} from './falling-blocks.mjs';
+import {createTntSimulation,explosionDamage,isTnt} from './explosions.mjs';
+import {redstone} from './redstone.mjs';
+import {createRandomWorldTicks} from './random-world-ticks.mjs';
 import { createFluidSimulation } from './fluids.mjs';
 import { createInventory, inventoryInput, isInventoryAction } from './inventory.mjs';
 import {offhandAppearance} from '../world/item-appearance.mjs';
@@ -73,7 +80,7 @@ const unlimitedActions = new Set(['inventory_copy','inventory_give','inventory_c
 const vehiclePlacements = new Map([['place_minecart',CREATIVE_MINECART_KEY],['place_boat',CREATIVE_BOAT_KEY]]);
 const vehicleRemovals = new Map([['remove_minecart','not_a_minecart'],['remove_boat','not_a_boat']]);
 const actions = new Set(['place', 'remove', 'remove_microblocks', 'copy', 'interact', 'edit_sign', ...containerActions,
-  'bag_plant','place_frame', ...vehiclePlacements.keys(), ...vehicleRemovals.keys(), ...frameActions, ...partActions, ...voxelActions, ...liquidActions]);
+  'bag_plant','plant_seed','place_frame', ...vehiclePlacements.keys(), ...vehicleRemovals.keys(), ...frameActions, ...partActions, ...voxelActions, ...liquidActions]);
 const axes = ['x', 'y', 'z'];
 const faceOffsets = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
 const bedDirections = [[0,1], [-1,0], [0,-1], [1,0]];
@@ -144,7 +151,7 @@ function normalizeAction(body) {
     input.creativeItem = body.creativeItem;
   }
   if (body.hit !== undefined) input.hit = point(body.hit);
-  if (body.type==='bag_plant' && !input.hit) throw new RequestError(400,'invalid_coordinates');
+  if ((body.type==='bag_plant'||body.type==='plant_seed') && !input.hit) throw new RequestError(400,'invalid_coordinates');
   if (vehicleRemovals.has(body.type) || frameActions.has(body.type)) {
     if (typeof body.entity !== 'string' || body.entity.length > 160) {
       throw new RequestError(400,vehicleRemovals.get(body.type) ?? 'not_a_frame');
@@ -303,7 +310,7 @@ export function createGame(base, store, geometry, {
   clock = () => performance.timeOrigin + performance.now(), modules, allowRemoval = false, models, creativeBlocks = new Set(),
   creativeItems = new Map(), playerSize = () => 'normal', playerPonyType = () => 'earth',
   survival, survivalChanged, persistPositions = false, auditItemName = key=>creativeItems.get(key)?.name,
-  daylight, npcPlateEntities,
+  daylight, npcPlateEntities, canApproveText, growthTicks, randomWorld=Math.random, coldBiome,
 } = {}) {
   const positions = new Map();
   const flightPreferences = new Map();
@@ -370,14 +377,20 @@ export function createGame(base, store, geometry, {
   const snapshotEpoch = randomUUID();
   const releaseHoppers = new Map(savedEdits.filter(cell=>blockState(cell)[0]===releaseBlock.hopper)
     .map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
-  const saplingDelay=180_000;
-  const releaseSaplings=new Map(savedEdits.filter(cell=>releaseSapling(cell)!==undefined)
-    .map(({x,y,z})=>[cellAddress(x,y,z),{x,y,z,at:clock()+saplingDelay}]));
-  let nextSaplingCheck=clock();
-  const releaseSandPositions=new Map(savedEdits.filter(cell=>blockState(cell)[0]===releaseBlock.redSand)
-    .map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
-  const settlingSand=new Set(releaseSandPositions.keys());
-  let releaseSandTick=settlingSand.size?clock()+100:Infinity;
+  const worldStarted=clock();
+  const candidate=cell=>isPlantTickCell(cell)||isEnvironmentTickCandidate(cell);
+  const randomTicks=createRandomWorldTicks({ticks:growthTicks??(()=>Math.max(0,clock()-worldStarted)/100),
+    clock,random:randomWorld,loadedSections:base.loadedTickSections,candidate});
+  randomTicks.track(savedEdits);
+  const pendingLeafDecay=new Map();
+  const farmlandPeak=new Map(),pendingTrampling=new Map();
+  const settlingSand=new Map(savedEdits.filter(isFallingBlock).map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
+  const fallingScope='falling-blocks';
+  let fallingInFlight=store.getState(fallingScope,'','pending')?.value??[];
+  const tntScope='primed-tnt';
+  let primedTnt=store.getState(tntScope,'','pending')?.value??[];
+  const tntSignals=new Map(savedEdits.filter(isTnt).map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
+  let fallingTick=settlingSand.size?clock()+100:Infinity;
   const daylightPoints = new Map(savedEdits.filter(cell=>blockState(cell)[0]===releaseBlock.daylight)
     .map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
   const originalWeightedPlates=[...(base.catalog??[])].some(cell=>weightedPlate(blockState(cell)[0]));
@@ -393,8 +406,6 @@ export function createGame(base, store, geometry, {
     furnaces?.track(changes);
     for (const cell of changes) {
       const {x,y,z}=cell,key=cellAddress(x,y,z);
-      if (releaseSapling(cell)===undefined) releaseSaplings.delete(key);
-      else if (!releaseSaplings.has(key)) releaseSaplings.set(key,{x,y,z,at:clock()+saplingDelay});
       const [id]=blockState(cell);
       if (id===releaseBlock.hopper) releaseHoppers.set(key,[x,y,z]);
       else releaseHoppers.delete(key);
@@ -402,17 +413,13 @@ export function createGame(base, store, geometry, {
       else daylightPoints.delete(key);
       if (weightedPlate(id)) placedWeightedPlates.add(key);
       else placedWeightedPlates.delete(key);
-      if (id===releaseBlock.redSand) {
-        releaseSandPositions.set(key,[x,y,z]);
-        settlingSand.add(key);
-      } else {
-        releaseSandPositions.delete(key);
-        settlingSand.delete(key);
-      }
+      if (isFallingBlock(cell)) settlingSand.set(key,[x,y,z]);
+      else settlingSand.delete(key);
       const above=cellAddress(x,y+1,z);
-      if (releaseSandPositions.has(above)) settlingSand.add(above);
+      if (isFallingBlock(getCurrent(x,y+1,z))) settlingSand.set(above,[x,y+1,z]);
     }
-    if (settlingSand.size && !Number.isFinite(releaseSandTick)) releaseSandTick=clock()+100;
+    randomTicks.track(changes);
+    if (settlingSand.size && !Number.isFinite(fallingTick)) fallingTick=clock()+100;
   }
   refreshMechanicCells();
 
@@ -515,7 +522,9 @@ export function createGame(base, store, geometry, {
     return current.cell === null ? null : cellView(current);
   };
   const physical = physics(base, geometry, cellAt, models);
-  const inventory = createInventory(store, creativeBlocks, creativeItems,{canOffhand:player=>abilitiesFor(player).horn});
+  const inventory = createInventory(store, creativeBlocks, creativeItems,{
+    canOffhand:player=>abilitiesFor(player).horn,canApproveText,itemLabel:auditItemName,
+  });
   const heldItems=survival && createHeldItems({inventory,survival,clock,
     eye(player) {
       const position=playerSight(player);
@@ -531,7 +540,7 @@ export function createGame(base, store, geometry, {
     liquidAt:(x,y,z)=>fluidAt(cellAt,x,y,z,models),
     currentAt:(x,y,z,kind)=>fluidCurrent(cellAt,x,y,z,kind)});
   const releaseStorage=createReleaseStorage({containers,drops,clock});
-  const fluids = createFluidSimulation({read:getCurrent, clock, model:models, shape:geometry.shapeFor,
+  const fluids = createFluidSimulation({read:getCurrent,clock,model:models,shape:geometry.shapeFor,spreading:true,
     collision:geometry.collisionFor ?? geometry.shapeFor,
     topSupports:(x,y,z)=>faceSupports(x,y,z,1,.35),
     canWrite:(x,y,z)=>base.inBounds(x,y,z) && (!base.hasPlayableChunk || base.hasPlayableChunk(x>>4,z>>4)) &&
@@ -539,6 +548,43 @@ export function createGame(base, store, geometry, {
       (allowRemoval || base.getCell(x,y,z).key === 'air')});
   const frames = createItemFrames({base,store,physical,getCurrent,faceSupports,
     protectedCell:(x,y,z) => reserved(x,y,z) || spawnProtected(x,y,z)});
+  function canNatureWrite(x,y,z) {
+    return base.inBounds(x,y,z) && (!base.hasPlayableChunk || base.hasPlayableChunk(x>>4,z>>4)) &&
+      !reserved(x,y,z) && !spawnProtected(x,y,z) && !seatsAt(x,y,z) && !frames.hasMountAt(x,y,z) &&
+      (allowRemoval || base.getCell(x,y,z).key==='air');
+  }
+
+  const environmentLight=createEnvironmentLight({read:getCurrent,inBounds:base.inBounds,minY,maxY,
+    skyLevel() {
+      const hour=((daylight?.().tick??6000)+6000)%24000;
+      return hour>=6000 && hour<=18000 ? 15 : 4;
+    }});
+  const environmentOptions={read:getCurrent,canWrite:canNatureWrite,random:randomWorld,clock,
+    isCold:coldBiome,weather:()=>daylight?.().weather??'clear',
+    skyExposed:environmentLight.skyExposed,blockLightAt:environmentLight.blockLightAt,
+    topSupports:(x,y,z)=>faceSupports(x,y,z,1,.35)};
+  const environmentTicks=createEnvironmentTicks(environmentOptions);
+  environmentTicks.track(savedEdits);
+  const tnt=createTntSimulation({read:getCurrent,canWrite:canNatureWrite,clock,random:randomWorld});
+  const falling=createFallingBlocks({read:getCurrent,canWrite:canNatureWrite,clock,minY,
+    isOccupied:(x,y,z,cell)=>playerOverlaps(x,y,z,cell)});
+  const plantOptions={
+    read:getCurrent,random:randomWorld,light:environmentLight.lightAt,
+    rain:(x,y,z)=>daylight?.().weather==='rain' && environmentLight.skyExposed(x,y+1,z),
+    solid:(x,y,z)=>{
+      const boxes=geometry.collisionFor(cellView(getCurrent(x,y,z)));
+      return boxes.some(box=>box.solid!==false && box.x0===0 && box.y0===0 && box.z0===0 &&
+        box.x1===1 && box.y1===1 && box.z1===1);
+    },
+    canWrite(change,previous) {
+      const {x,y,z,cell}=change;
+      const keepsFluid=!previous?.fluid || previous.fluid===change.fluid &&
+        blockState(previous)[0]===blockState(cell)[0];
+      return canNatureWrite(x,y,z) && !previous?.object && keepsFluid &&
+        !previous?.parts?.length && !previous?.voxels &&
+        (!logIds.has(blockState(cell)[0]) || !playerOverlaps(x,y,z,cell));
+    },
+  };
   const carts = createMinecarts({
     base,store,clock,cellAt:getCurrent,
     canTouch:physical.visiblePoint,
@@ -691,6 +737,7 @@ export function createGame(base, store, geometry, {
 
   function movePlayer(player, position, stance = 'stand') {
     const now = clock();
+    farmlandPeak.delete(player);
     positions.set(player, {position, stance, updated:now, seen:now, budget:1});
     movementChannel.invalidate(player);
     trackLava(player,position,bodyFor(player,stance),now);
@@ -1271,33 +1318,43 @@ export function createGame(base, store, geometry, {
     return [2,3,60,releaseBlock.dirt].includes(blockState(getCurrent(x,y-1,z))[0]);
   }
 
-  function releaseGrowth(current,player) {
-    const active=activePositions(player);
-    return releaseTree(current,{read:getCurrent,
-      hasSoil:(x,y,z)=>[2,3,releaseBlock.dirt].includes(blockState(getCurrent(x,y-1,z))[0]),
-      canWrite({x,y,z,cell},root) {
-        if (!base.inBounds(x,y,z) || base.hasPlayableChunk && !base.hasPlayableChunk(x>>4,z>>4) ||
-            reserved(x,y,z) || spawnProtected(x,y,z) || seatsAt(x,y,z) || frames.hasMountAt(x,y,z) ||
-            !allowRemoval && (base.getCell(x,y,z).key!=='air' || root && !store.getEditOwner(x,y,z))) return false;
-        const existing=getCurrent(x,y,z);
-        return (root || existing.cell===null) && !existing.object && !existing.fluid && !existing.voxels &&
-          !existing.parts?.length && !active.some(position=>physical.overlaps(position,x,y,z,cell));
-      }});
+  function inheritNaturalOwners(cells,source) {
+    for (const cell of cells) {
+      if (cell.cell) cell.moveOwner=store.getEditOwner(cell.x,cell.y,cell.z)??source;
+    }
+    return cells;
   }
 
-  function treeGrowthPlan(current,player) {
-    const {cells,ownerAt,error}=releaseGrowth(current,player);
-    if (error) return {error};
-    const owner=player ?? store.getEditOwner(...ownerAt);
-    return {cells:cells.map(cell=>({...cell,moveOwner:owner})),effects:[]};
-  }
-
-  function naturalReleaseGrowth(candidate) {
-    if (!candidate) return null;
-    const {x,y,z}=candidate;
-    for (let level=y+1;level<=maxY;level++) if (getCurrent(x,level,z).cell!==null) return null;
-    const plan=treeGrowthPlan(getCurrent(x,y,z));
-    return plan.error ? null : plan;
+  function naturalWorldPlan() {
+    const time=daylight?.();
+    const {points,columns}=randomTicks.sample(activePositions(),!time?.frozen);
+    const changes=new Map();
+    function include(cells,owner) {
+      if (cells.some(cell=>changes.has(cellAddress(cell.x,cell.y,cell.z)))) return;
+      for (const cell of inheritNaturalOwners(cells,owner)) changes.set(cellAddress(cell.x,cell.y,cell.z),cell);
+    }
+    for (const [key,ground] of pendingTrampling) {
+      pendingTrampling.delete(key);
+      if (canNatureWrite(ground.x,ground.y,ground.z) && blockState(getCurrent(ground.x,ground.y,ground.z))[0]===60) {
+        include([{...ground,cell:'legacy:3:0',object:null}]);
+      }
+    }
+    let leafAttempts=0;
+    for (const [key,point] of pendingLeafDecay) {
+      if (leafAttempts++>=3) break;
+      pendingLeafDecay.delete(key);
+      include(markLeavesForDecay(point,plantOptions));
+    }
+    for (const [x,y,z] of points) {
+      const current=getCurrent(x,y,z);
+      if (isPlantTickCell(current)) include(planPlantTick(current,plantOptions),store.getEditOwner(x,y,z));
+      else if (isEnvironmentTickCandidate(current)) include(environmentTicks.sample([x,y,z])?.cells??[]);
+      if (changes.size>=300) break;
+    }
+    for (const [x,z] of columns) {
+      include(environmentTicks.precipitate([x,environmentLight.surfaceAt(x,z),z])?.cells??[]);
+    }
+    return changes.size ? {cells:[...changes.values()],effects:[]} : null;
   }
 
   function placeTallPlant(player,current,meta) {
@@ -1308,6 +1365,53 @@ export function createGame(base, store, geometry, {
     if (upper.cell!==null) throw new RequestError(409,'occupied');
     return writeCell(player,current,blockKey(releaseBlock.tallPlant,meta&7),null,
       {x,y:y+1,z,cell:blockKey(releaseBlock.tallPlant,8),object:null});
+  }
+
+  function ignite(player,current,hit) {
+    const {x,y,z}=current;
+    const target=hit&&physical.targetAtHit(playerSight(player),x,y,z,hit);
+    if (!target) throw new RequestError(403,'outside_reach');
+    if (isTnt(current)) {
+      const plan=tnt.prime([x,y,z],player);
+      if (!plan) throw new RequestError(403,'protected_cell');
+      const next=[...primedTnt,plan.pending];
+      store.putState(tntScope,'','pending',1,next);
+      return writePlan({},plan);
+    }
+    const at=[x,y,z].map((value,index)=>value+target.face[index]);
+    const [nx,ny,nz]=at;
+    const adjacent=getCurrent(...at);
+    if (!canNatureWrite(...at) || adjacent.cell || adjacent.fluid) throw new RequestError(409,'occupied');
+    return writePlan({},{cells:[{x:nx,y:ny,z:nz,cell:'legacy:51:0',object:null,moveOwner:player}],effects:[]});
+  }
+
+  function advanceTnt(now,written) {
+    const current=store.getState(tntScope,'','pending')?.value??[];
+    const next=[], blasts=[], detached=[];
+    let updated=false;
+    const signal=redstone(getCurrent,geometry,base.manifest.compositions??{});
+    for (const [key,point] of tntSignals) {
+      tntSignals.delete(key);
+      if (!signal.powered(point,true)) continue;
+      const plan=tnt.prime(point,store.getEditOwner(...point),now);
+      if (!plan) continue;
+      updated=true;
+      next.push(plan.pending);
+      written.push(writePlan({},plan));
+    }
+    let processed=0;
+    for (const pending of current) {
+      const plan=processed<4 ? tnt.explode(pending,now) : undefined;
+      if (!plan) {next.push(pending);continue;}
+      updated=true;
+      processed++;
+      next.push(...plan.chained);
+      detached.push(...plan.drops);
+      blasts.push({...plan.blast,owner:pending.owner});
+      written.push(writePlan({},plan));
+    }
+    if (updated) store.putState(tntScope,'','pending',1,next);
+    return {next,blasts,detached};
   }
 
   function doorOnSupport({x,y,z}) {
@@ -1322,36 +1426,32 @@ export function createGame(base, store, geometry, {
     return [lower,upper];
   }
 
-  function settleReleaseSand(now) {
-    if (now<releaseSandTick) return null;
-    releaseSandTick=Infinity;
-    const pending=[...settlingSand].map(key=>releaseSandPositions.get(key)).filter(Boolean)
-      .sort((a,b)=>a[1]-b[1]);
-    settlingSand.clear();
-    const changes=new Map();
-    const read=(x,y,z)=>changes.get(cellAddress(x,y,z))??getCurrent(x,y,z);
-    for (const [x,y,z] of pending) {
-      const source=read(x,y,z);
-      if (blockState(source)[0]!==releaseBlock.redSand) continue;
-      let destination=y;
-      while (base.inBounds(x,destination-1,z)) {
-        const height=destination-1, below=read(x,height,z);
-        if (reserved(x,height,z) || spawnProtected(x,height,z) || seatsAt(x,height,z) ||
-            !allowRemoval && base.getCell(x,height,z).key!=='air' ||
-            below.cell!==null && ![8,9,10,11,51].includes(blockState(below)[0])) break;
-        destination=height;
-      }
-      if (destination===y) continue;
-      if (playerOverlaps(x,destination,z,source.cell)) {
-        settlingSand.add(cellAddress(x,y,z));
-        releaseSandTick=now+100;
-        continue;
-      }
-      changes.set(cellAddress(x,y,z),{x,y,z,cell:source.fluid?liquidCell(source.fluid):null,object:null});
-      changes.set(cellAddress(x,destination,z),{x,y:destination,z,cell:source.cell,object:null,
-        moveOwner:store.getEditOwner(x,y,z)});
+  function advanceFallingBlocks(now,written) {
+    const next=[], detached=[];
+    let updated=false;
+    for (const item of fallingInFlight) {
+      const plan=falling.settle(item,now);
+      if (!plan) {next.push(item);continue;}
+      updated=true;
+      if (plan.pending) next.push(plan.pending);
+      if (plan.drops) detached.push(...plan.drops);
+      if (plan.cells.length || plan.effects.length) written.push(writePlan({},plan));
     }
-    return changes.size ? {cells:[...changes.values()],effects:[]} : null;
+    if (now>=fallingTick) {
+      const pending=[...settlingSand.values()].sort((a,b)=>a[1]-b[1]).slice(0,64);
+      for (const [x,y,z] of pending) {
+        const key=cellAddress(x,y,z);
+        settlingSand.delete(key);
+        const plan=falling.begin([x,y,z],store.getEditOwner(x,y,z),now);
+        if (!plan) continue;
+        updated=true;
+        next.push(plan.pending);
+        written.push(writePlan({},plan));
+      }
+      fallingTick=settlingSand.size ? now+50 : Infinity;
+    }
+    if (updated) store.putState(fallingScope,'','pending',1,next);
+    return updated ? {next,detached} : null;
   }
 
   function breakEffect({x,y,z,cell}, material, voxelMaterial, boxes) {
@@ -1619,6 +1719,18 @@ export function createGame(base, store, geometry, {
       [{type:'sound', sound:'block.place', cell:liquidCell(fluid), position:[x,y,z]}] : []};
   }
 
+  function plantOne(player,{x,y,z,hit}) {
+    const origin=physical.targetAtHit(playerSight(player),x,y,z,hit);
+    if (!origin) throw new RequestError(403,'outside_reach');
+    const seed=seedPlant(inventory.selected(player));
+    const above=getCurrent(x,y+1,z);
+    if (!seed || origin.face[1]!==1 || !seedSoil(seed,getCurrent(x,y,z)) ||
+        !canNatureWrite(x,y+1,z) || above.cell || above.fluid || above.object ||
+        playerOverlaps(x,y+1,z,seed.cell,player)) throw new RequestError(409,'seed_soil_required');
+    const result=writePlan({},{cells:[{x,y:y+1,z,cell:seed.cell,object:null,moveOwner:player}],effects:[]});
+    return creativeMode(player) ? result : {...result,inventory:inventory.take(player,{count:1}).inventory};
+  }
+
   function plantFromBag(player,{x,y,z,hit}) {
     const origin=physical.targetAtHit(playerSight(player),x,y,z,hit);
     if (!origin) throw new RequestError(403,'outside_reach');
@@ -1708,6 +1820,7 @@ export function createGame(base, store, geometry, {
       throw new RequestError(409, 'stale_cell', {current:publicChange(current), worldRevision:store.worldRevision()});
     }
     if (type==='bag_plant') return plantFromBag(player,input);
+    if (type==='plant_seed') return plantOne(player,input);
     if (type === 'place_frame') {
       const frame = creativeItems.get(input.creativeItem);
       if (input.creativeItem===paintingItemKey && frame) return frames.placePainting(input,playerSight(player));
@@ -1801,7 +1914,9 @@ export function createGame(base, store, geometry, {
       actual.cell=chest.cell;
       const [actualId] = blockState(actual.cell);
       if ([releaseBlock.flower,releaseBlock.sapling].includes(actualId) && !releasePlantFloor(x,y,z) ||
-          actualId===releaseBlock.carpet && getCurrent(x,y-1,z).cell===null) throw new RequestError(409,'missing_support');
+          actualId===releaseBlock.carpet && getCurrent(x,y-1,z).cell===null ||
+          (plantSapling(actual.cell)||[81,83,127].includes(actualId)) &&
+          knownPlantSupport({cell:actual.cell},x,y,z,getCurrent)===false) throw new RequestError(409,'missing_support');
       const isGroundSprite = geometry.shapeFor?.(actual.cell,neighbors).some(box=>box.kind === 'cross');
       const plant = plantBlock.ground.includes(actualId) || plantBlock.aquatic.includes(actualId) || isGroundSprite && actualId > 255;
       const floor = faceSupports(x,y-1,z,1,.35);
@@ -1864,10 +1979,11 @@ export function createGame(base, store, geometry, {
       return writePlan({}, {cells:[change]});
     }
     if (type === 'interact') {
-      if (!input.sneaking && releaseSapling(current)!==undefined && inventory.selected(player)?.key===boneMeal) {
-        const plan=treeGrowthPlan(current,player);
-        if (plan.error) throw new RequestError(409,plan.error);
-        const result=writePlan({},plan);
+      if (!input.sneaking && /^creative:259:\d+$/.test(inventory.selected(player)?.key??'')) return ignite(player,current,input.hit);
+      if (!input.sneaking && inventory.selected(player)?.key===boneMeal && isPlantTickCell(current)) {
+        const cells=planBoneMeal(current,plantOptions);
+        if (!cells.length) throw new RequestError(409,'cannot_fertilize');
+        const result=writePlan({},{cells:inheritNaturalOwners(cells,player),effects:[]});
         return creativeMode(player) ? result : {...result,inventory:inventory.take(player,{count:1}).inventory};
       }
       const decoration=interactDecoration(player,current,input,transport);
@@ -2134,7 +2250,8 @@ export function createGame(base, store, geometry, {
     if (classifyTool(selected,creativeItems.get(selected?.key)).tool!=='hoe') throw new RequestError(409,'held_item_changed');
     const {x,y,z}=input;
     if (![x,y,z].every(Number.isSafeInteger)||!base.inBounds(x,y,z)) throw new RequestError(400,'invalid_coordinates');
-    if (!physical.visible(playerSight(player),x,y,z)) throw new RequestError(403,'outside_reach');
+    const hit=input.hit===undefined ? undefined : point(input.hit);
+    if (!physical.visible(playerSight(player),x,y,z,hit)) throw new RequestError(403,'outside_reach');
     if (reserved(x,y,z)||!allowRemoval&&spawnProtected(x,y,z)) throw new RequestError(403,'protected_cell');
     const current=getCurrent(x,y,z), above=getCurrent(x,y+1,z);
     const next=hoedCell(current,above);
@@ -2549,6 +2666,17 @@ export function createGame(base, store, geometry, {
         protectedFall:observing||Boolean(medium)||flight||race.winged});
       if (fall) damagePlayer(player,fall,'fall');
     }
+    if (!observing && !flight && !seat) {
+      const highest=Math.max(farmlandPeak.get(player)??previous.y,...steps.map(step=>step.y));
+      if (physical.supported(target,dimensions,.08)) {
+        farmlandPeak.delete(player);
+        const ground={x:Math.floor(target.x),y:Math.floor(target.y-.04),z:Math.floor(target.z)};
+        if (highest-target.y>.5 && blockState(getCurrent(ground.x,ground.y,ground.z))[0]===60 &&
+            randomWorld()<Math.min(1,highest-target.y-.5)) {
+          pendingTrampling.set(cellAddress(ground.x,ground.y,ground.z),ground);
+        }
+      } else farmlandPeak.set(player,highest);
+    } else farmlandPeak.delete(player);
     if (!observing) carts.pushAlongPath(previous,steps.map(step => ({...step,body:playerBody(size,step.stance ?? stance)})));
     return {...entry, stance};
   }
@@ -2579,13 +2707,13 @@ export function createGame(base, store, geometry, {
     const detectors = [...active].filter(([key]) => !occupiedDetectors.has(key))
       .map(([,point]) => ({point,occupied:true}));
     detectors.push(...[...occupiedDetectors].filter(([key]) => !active.has(key)).map(([,point]) => ({point,occupied:false})));
-    let sapling;
-    if (releaseSaplings.size && now>=nextSaplingCheck) {
-      nextSaplingCheck=now+1000;
-      sapling=[...releaseSaplings.values()].find(candidate=>candidate.at<=now);
-    }
+    const nature=naturalWorldPlan();
+    const fire=environmentTicks.ready(now);
+    const explosive=tntSignals.size>0 || primedTnt.some(item=>item.at<=now);
+    const fallDue=now>=fallingTick || fallingInFlight.some(item=>item.at<=now);
     if (!plans.length && !detectors.length && !trappedSources.size && !fluids.ready() && !releaseStorage.ready(releaseHoppers,now) &&
-        !furnaces.ready(now) && now<releaseSandTick && !sapling) return null;
+        !furnaces.ready(now) && !fallDue && !nature && !fire && !explosive) return null;
+    let fallingResult,tntResult;
     let fluidPlan;
     let hopperPlan;
     let furnacePlan;
@@ -2615,10 +2743,11 @@ export function createGame(base, store, geometry, {
           const plan=controls?.prepareInventoryChange(moduleContext(controls,null,{changed:furnacePlan.cells}));
           written.push(writePlan(controls??{},plan??furnacePlan));
         }
-        const sandPlan=settleReleaseSand(now);
-        if (sandPlan) written.push(writePlan({},sandPlan));
-        const tree=naturalReleaseGrowth(sapling);
-        if (tree) written.push(writePlan({},tree));
+        if (fallDue) fallingResult=advanceFallingBlocks(now,written);
+        if (nature) written.push(writePlan({},nature));
+        const firePlan=fire && environmentTicks.advance(now);
+        if (firePlan) written.push(writePlan({},firePlan));
+        if (explosive) tntResult=advanceTnt(now,written);
         fluidPlan = fluids.advance();
         if (fluidPlan) written.push(writePlan({},fluidPlan));
         return written;
@@ -2630,18 +2759,27 @@ export function createGame(base, store, geometry, {
     for (const [player] of expiredViewers) {trappedViewers.delete(player);stoppedViewers.delete(player);}
     staleTraps.clear();
     if (fluidPlan) for (const {at,cell} of fluidPlan.detached) drops.scatter(cell,at);
+    if (tntResult) {
+      primedTnt=tntResult.next;
+      for (const {cell,position} of tntResult.detached) drops.scatter(cell,position);
+      for (const blast of tntResult.blasts) {
+        if (blast.owner && survival?.protectedAfterRespawn(blast.owner)) continue;
+        for (const [player,{position}] of positions) {
+          const eye=[position.x,position.y+bodyFor(player).height*.65,position.z];
+          if (Math.hypot(...eye.map((value,axis)=>value-blast.position[axis]))>=blast.radius) continue;
+          if (physical.visiblePoint(blast.position,eye)) damagePlayer(player,explosionDamage(blast,position),'explosion');
+        }
+      }
+    }
+    if (fallingResult) {
+      fallingInFlight=fallingResult.next;
+      for (const {cell,position} of fallingResult.detached) drops.scatter(cell,position);
+    }
     for (const [,plan] of plans) for (const item of plan.spawned??[]) drops.accept(item);
     if (hopperPlan) for (const [key,item] of hopperPlan.collected) drops.accept(item,item?undefined:key);
     occupiedDetectors = active;
     const changes = results.flatMap(result => result.changes);
     if (changes.length) refreshMechanicCells(changes);
-    if (sapling) {
-      const key=cellAddress(sapling.x,sapling.y,sapling.z);
-      if (releaseSaplings.get(key)===sapling) {
-        releaseSaplings.delete(key);
-        releaseSaplings.set(key,{...sapling,at:now+30_000});
-      }
-    }
     if (furnacePlan) furnaces.accept(furnacePlan);
     if (!results.length) return null;
     return {changes, effects: results.flatMap(result => result.effects), worldRevision: store.worldRevision()};
@@ -2728,6 +2866,11 @@ export function createGame(base, store, geometry, {
       pendingLogGround.delete(key);
       return result;
     },
+    approveItemText(player) {
+      if (survival?.dead(player)) throw new RequestError(409,'player_dead');
+      if (spectators.has(player)) throw new RequestError(403,'spectator_action');
+      return inventory.approveText(player);
+    },
     clearInventory(player) {
       const {slots,equipment,selected}=inventory.read(player);
       return inventory.replace(player,{slots:Array(slots.length).fill(null),equipment:Array(equipment.length).fill(null),
@@ -2767,6 +2910,23 @@ export function createGame(base, store, geometry, {
     advanceDroppedItems: drops.advance,
     clearDroppedItems: drops.clear,
     droppedItemSnapshot: player => drops.snapshot(playerAt(player)),
+    watchTarget(player,body) {
+      const {x,y,z}=point(body,true);
+      const anchor=[x,y,z];
+      const destination=body.destination===undefined ? null : point(body.destination,true);
+      const position=destination ? axes.map(axis=>destination[axis]) : anchor;
+      const valid=([cx,cy,cz])=>base.inBounds(cx,cy,cz) && (!base.hasPlayableChunk || base.hasPlayableChunk(cx>>4,cz>>4));
+      if (!valid(anchor) || !valid(position)) throw new RequestError(403,'outside_playable_area');
+      const hit=point(body.hit);
+      const sight=playerSight(player,body.eye===undefined?undefined:readEye(body.eye));
+      const matches=target=>target && (anchor.every((value,index)=>value===position[index]) ||
+        anchor.every((value,index)=>value+target.face[index]===position[index]));
+      if (!matches(physical.targetAtHit(sight,x,y,z,hit)) && !matches(physical.targetAtHit(sight,x,y,z,hit,true))) {
+        throw new RequestError(403,'outside_reach');
+      }
+      const positions=containers.positions(getCurrent(...position)).filter(valid);
+      return {position,positions};
+    },
     worldEdit:{
       position:playerAt,
       inBounds:({x,y,z})=>base.inBounds(x,y,z) && (!base.hasPlayableChunk || base.hasPlayableChunk(x>>4,z>>4)),
@@ -2808,6 +2968,12 @@ export function createGame(base, store, geometry, {
       },
     },
     npcPlayerView:player=>({position:playerAt(player),spectator:spectators.has(player)}),
+    isSleeping:player=>Boolean(publicSeat(player)?.bed),
+    wakePlayer(player) {
+      if (!publicSeat(player)?.bed) return null;
+      const position=leaveSeat(player);
+      return {...passivePosition(position),seat:null,stance:'stand'};
+    },
     prepareNpcLoot(position,stacks) {
       const pending=drops.prepareScatter(stacks,[position.x-.5,position.y,position.z-.5]);
       return ()=>{for (const item of pending) drops.accept(item);};
@@ -2923,6 +3089,23 @@ export function createGame(base, store, geometry, {
       };
     },
     didCommit(event) {
+      environmentLight.invalidate(event.changes);
+      environmentTicks.track(event.changes);
+      if (event.effects?.some(effect=>effect.type==='tnt-fuse')) {
+        primedTnt=store.getState(tntScope,'','pending')?.value??[];
+      }
+      for (const {x,y,z} of event.changes) {
+        for (const [dx,dy,dz] of [[0,0,0],...faceOffsets]) {
+          const point=[x+dx,y+dy,z+dz];
+          if (isTnt(getCurrent(...point))) tntSignals.set(cellAddress(...point),point);
+        }
+      }
+      for (const effect of event.effects??[]) {
+        if (effect.type==='break' && logIds.has(blockState(effect.cell)[0])) {
+          const [x,y,z]=effect.position;
+          pendingLeafDecay.set(cellAddress(x,y,z),{x,y,z});
+        }
+      }
       drops.terrainChanged(event.changes);
       fluids.changed(event.changes);
       for (const module of mechanics) module.onCommitted?.(event);

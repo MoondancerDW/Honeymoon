@@ -1,4 +1,4 @@
-import {formatClock, tickFromTime} from '../world/world-time.mjs';
+import {clockMode, formatClock, tickFromTime} from '../world/world-time.mjs';
 import {CHAT_RETENTION_MS,CHAT_TEXT_LIMIT,limitChatText} from '../world/chat-text.mjs';
 import {createWarpMenu} from './warp-menu.mjs';
 
@@ -14,7 +14,15 @@ const teleportErrors = {
 const globalChatPreference = 'honeymoon-chat-global';
 const chatDraftKey = 'honeymoon-chat-draft';
 const chatErrors={
+  admin_required:'Команда доступна администратору',
+  watch_active:'Сначала выключите просмотр истории командой /watch',
+  empty_inventory_slot:'Возьмите в основную руку предмет для одобрения',
   invalid_admin_command:'Проверь команду и её аргументы',
+  invalid_private_command:'Введите /m <ник> <сообщение> или /r <сообщение>',
+  private_player_missing:'Игрок не в сети или ник указан неверно',
+  private_player_ambiguous:'Уточните ник получателя',
+  private_self:'Выберите другого игрока',
+  private_no_reply:'Пока нет личных сообщений, на которые можно ответить',
   invalid_audit_query:'Введите /history X Y Z или команду для более ранних записей из чата',
   backup_unavailable:'Для этого мира резервное копирование недоступно',
   backup_busy:'Сервер уже сохраняет или восстанавливает мир',
@@ -33,7 +41,7 @@ const chatErrors={
 };
 
 export function createSocialHud({post,notice,pause,resume,teleport,teleportPlayer,loadWarps,placeWarp,worldEditCommand,
-  weatherChanged,commandResult}) {
+  weatherChanged,commandResult,controlLabel}) {
   const byId = id => document.getElementById(id);
   const game = byId('game');
   const chat = byId('chat');
@@ -54,7 +62,9 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
   const clockForm = byId('clock-form');
   const pauseClock = byId('pause-clock');
   const clockInput = byId('clock-input');
-  const frozen = byId('clock-frozen');
+  const clockModeButtons=[...clockForm.querySelectorAll('[data-clock-mode]')];
+  const clockModeTime=byId('clock-mode-time');
+  const clockSubmit=byId('clock-submit');
   const dynamic = byId('clock-dynamic-weather');
   const teleportButton = byId('teleport-toggle');
   const teleportForm = byId('teleport-form');
@@ -73,12 +83,16 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
   chat.before(chatHome);
   clockForm.before(clockHome);
   let panel, onlineVisible = false, connected = false, players = [], clockText, writingTime = false;
+  let selectedClockMode='fast';
   let pauseDock = false, openedFromPause = false, sendingChat = false;
   let peers = [], selfProfile, teleporting;
   let channel = 'global';
   let globalEnabled = true;
-  let draftProfile, keepDraft = false;
-  const outgoingChannel = () => globalEnabled ? channel : 'local';
+  let draftProfile, selfChatId, keepDraft = false, privateTarget;
+  const composerBuffers=new Map();
+  const outgoingChannel = () => privateTarget ? 'private' : globalEnabled ? channel : 'local';
+  const validTarget=target=>typeof target?.id==='string' && target.id.length>0 &&
+    typeof target.nickname==='string' && target.nickname.length>0;
   let serverClock, expiryTimer, scheduledExpiry;
   let admin=false;
   let dynamicWeather=false;
@@ -112,7 +126,8 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
     if (chatInput.value !== text) chatInput.value = text;
     if (!keepDraft) return;
     if (!text.trim()) { removeDraft(); return; }
-    try { localStorage.setItem(chatDraftKey,JSON.stringify({uid:draftProfile,text,channel:outgoingChannel()})); }
+    try { localStorage.setItem(chatDraftKey,JSON.stringify({uid:draftProfile,text,channel:outgoingChannel(),
+      ...(privateTarget && {target:privateTarget})})); }
     catch {
       setKeepingDraft(false);
       notice('Не удалось сохранить черновик на устройстве');
@@ -186,24 +201,54 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
   }
 
   function updateChannel() {
-    const local = channel === 'local';
-    channelButton.querySelector('span').textContent = local ? 'Рядом' : 'Мир';
-    channelButton.setAttribute('aria-pressed',String(local));
-    channelButton.title = local ? 'Локальный чат · 18 блоков. Нажмите для глобального чата' :
-      'Глобальный чат. Нажмите для локального чата';
+    const destination=outgoingChannel();
+    const local=destination==='local';
+    const direct=destination==='private';
+    chatForm.classList.toggle('chat-private',direct);
+    channelButton.hidden=!direct && !globalEnabled;
+    channelButton.querySelector('span').textContent=direct ? `ЛС · ${privateTarget.nickname} ×` : local ? 'Рядом' : 'Мир';
+    channelButton.setAttribute('aria-pressed',String(direct || local));
+    channelButton.title=direct ? `Личное сообщение игроку «${privateTarget.nickname}». Нажмите, чтобы закрыть ЛС` :
+      local ? 'Локальный чат · 18 блоков. Нажмите для глобального чата' : 'Глобальный чат. Нажмите для локального чата';
     channelButton.setAttribute('aria-label',channelButton.title);
+    if (direct) {
+      channelButton.dataset.recipientId=privateTarget.id;
+      chatInput.placeholder=`Сообщение для ${privateTarget.nickname}…`;
+      chatInput.setAttribute('aria-label',`Личное сообщение для ${privateTarget.nickname}`);
+    } else {
+      delete channelButton.dataset.recipientId;
+      chatInput.placeholder=local ? 'Сообщение рядом…' : 'Сообщение…';
+      chatInput.setAttribute('aria-label',local ? 'Сообщение в локальный чат' : 'Сообщение');
+    }
+  }
+
+  function selectPrivateTarget(target) {
+    if (target && (!validTarget(target) || target.id===selfChatId)) return;
+    if (target?.id!==privateTarget?.id) {
+      const current=privateTarget?.id ?? '';
+      if (chatInput.value) composerBuffers.set(current,chatInput.value);
+      else composerBuffers.delete(current);
+      chatInput.value=composerBuffers.get(target?.id ?? '') ?? '';
+    }
+    privateTarget=target;
+    updateChannel();
+    if (keepDraft) updateDraft();
+  }
+
+  function replyTo(target) {
+    if (sendingChat || !connected) return;
+    if (!readingChat()) open('chat');
+    selectPrivateTarget(target);
+    chatInput.focus({preventScroll:true});
   }
 
   function updateGlobalChat() {
     globalToggle.setAttribute('aria-pressed',String(globalEnabled));
     globalToggle.title = globalEnabled ? 'Скрыть общий чат' : 'Показать общий чат';
-    channelButton.hidden = !globalEnabled;
-    chatInput.placeholder = globalEnabled ? 'Сообщение…' : 'Сообщение рядом…';
-    chatInput.setAttribute('aria-label',globalEnabled ? 'Сообщение' : 'Сообщение в локальный чат');
+    updateChannel();
     for (const row of log.querySelectorAll('[data-chat-channel="global"]')) row.hidden = !globalEnabled;
     log.scrollTop = log.scrollHeight;
   }
-  updateChannel();
   updateGlobalChat();
   setKeepingDraft(false);
 
@@ -219,7 +264,10 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
     const dockClock = pauseDock && openedFromPause && panel === 'clock';
     const dockChat = pauseDock && (!panel || dockClock);
     const showChat = dockChat || panel === 'chat';
-    if (!showChat && !chatForm.hidden && !keepDraft) chatInput.value = '';
+    if (!showChat && !chatForm.hidden && !keepDraft) {
+      chatInput.value='';
+      composerBuffers.clear();
+    }
     if (wasDocked && !dockChat && document.activeElement === chatInput) chatInput.blur();
     placePanel(chat, chatSlot, chatHome, dockChat);
     chat.classList.toggle('expanded', panel === 'chat');
@@ -234,7 +282,24 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
     teleportForm.hidden = panel !== 'teleport';
   }
 
-  function entry({id, at, kind, cause, nickname, newNickname, text, admin, channel:target = 'system'}, now, recent) {
+  function chatName(nickname,id,{highlight=false}={}) {
+    const clickable=typeof id==='string' && id.length>0 && id!==selfChatId;
+    const name=document.createElement(clickable ? 'button' : 'strong');
+    name.textContent=nickname;
+    name.classList.toggle('chat-admin-name',highlight);
+    if (clickable) {
+      name.type='button';
+      name.classList.add('chat-name-link');
+      name.dataset.chatProfile=id;
+      name.title=`Написать личное сообщение игроку «${nickname}»`;
+      name.addEventListener('click',()=>replyTo({id,nickname}));
+    }
+    return name;
+  }
+
+  function entry({id, at, kind, cause, nickname, newNickname, text, admin:authorAdmin, channel:target = 'system',
+    senderId,recipientId,recipientNickname,spy}, now, recent) {
+    if (spy && !admin) return false;
     if (!Number.isSafeInteger(id) || !Number.isFinite(at) || seen.has(id)) return false;
     const expiresAt = at + CHAT_RETENTION_MS;
     if (expiresAt <= now) return false;
@@ -250,20 +315,26 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
       marker.textContent = '[G] ';
       row.append(marker);
     }
-    const sender = document.createElement(kind === 'message' ? 'strong' : 'span');
-    sender.textContent = nickname;
-    sender.classList.toggle('chat-admin-name',admin === true);
-    row.append(sender);
-    if (kind === 'message') row.append(document.createTextNode(`  ${text}`));
-    else {
+    if (target==='private') {
+      row.classList.add('chat-private-message');
+      row.classList.toggle('chat-spy-message',Boolean(spy));
+      row.append(spy ? '[Просмотр ЛС] ' : '[ЛС] ',chatName(nickname,senderId),' → ',
+        chatName(recipientNickname,recipientId),`: ${text}`);
+    } else if (kind==='message') {
+      row.append(chatName(nickname,senderId,{highlight:authorAdmin===true}),`  ${text}`);
+    } else {
       row.className = 'chat-status';
+      const sender=document.createElement('span');
+      sender.textContent=nickname;
+      sender.classList.toggle('chat-admin-name',authorAdmin===true);
+      row.append(sender);
       const changes = kind === 'death' ? (cause==='lava' ? 'Сгорел' : 'помер') : kind === 'rename' ? `сменил ник на ${newNickname}` :
         kind === 'join' ? 'входит в игру' : 'выходит из игры';
       row.append(document.createTextNode(` ${changes}`));
     }
     if (recent) {
       row.classList.add('recent');
-      if (kind==='message' && !readingChat() && !row.hidden) {
+      if (kind==='message' && !spy && (!senderId || senderId!==selfChatId) && !readingChat() && !row.hidden) {
         unreadRows.add(row);
         updateUnread();
       }
@@ -292,30 +363,64 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
   function showCommandLines(lines) {
     const now=chatTime();
     pruneChat(now);
+    if (lines.some(line=>line.recent)) {
+      for (const previous of log.querySelectorAll('.watch-preview.recent')) previous.classList.remove('recent','fading');
+    }
     for (const line of lines) {
-      const {text,title}=typeof line==='string' ? {text:line} : line;
+      const {text,title,activate,detail,recent}=typeof line==='string' ? {text:line} : line;
       const row=document.createElement('li');
       row.className='chat-status';
       row.dataset.expiresAt=now+CHAT_RETENTION_MS;
-      row.textContent=text;
+      if (activate) {
+        const button=document.createElement('button');
+        button.type='button';
+        button.className='chat-history-more';
+        button.textContent=text;
+        button.addEventListener('click',activate);
+        row.append(button);
+      } else {
+        row.textContent=text;
+        if (detail) {
+          const disclosure=document.createElement('details');
+          const summary=document.createElement('summary');
+          summary.textContent='Подробности';
+          disclosure.append(summary,document.createTextNode(detail));
+          row.append(disclosure);
+        }
+      }
       if (title) row.title=title;
+      if (recent) {
+        row.classList.add('recent','watch-preview');
+        setTimeout(() => row.classList.add('fading'), 6500);
+        setTimeout(() => row.classList.remove('recent','fading'), 8500);
+      }
       log.append(row);
     }
     log.scrollTop=log.scrollHeight;
     scheduleChatExpiry(now);
   }
 
-  function showCellHistory({position,entries,nextBefore}) {
+  function showCellHistory({position,positions,entries,nextBefore},{recent=false,more}={}) {
     const [x,y,z]=position;
+    const grouped=positions?.length>1;
+    const group=grouped ? ` · Двойной сундук (${positions.map(point=>point.join(' ')).join(' / ')})` : '';
     const actions={place:'поставил(а)',break:'сломал(а)',deposit:'положил(а)',withdraw:'забрал(а)'};
-    const lines=[`История блока ${x} ${y} ${z}${entries.length?'':' · Записей нет'}`];
-    for (const {at,player,kind,item,container} of entries) {
+    const lines=[{text:`История блока ${x} ${y} ${z}${group}${entries.length?'':' · Записей нет'}`,recent}];
+    for (const [index,entry] of entries.entries()) {
+      const {at,player,kind,item,container,slot,part,indices}=entry;
       const timestamp=new Date(at).toLocaleString('ru-RU');
       const storage=container ? ` · ${container.name} #${container.id.slice(0,8)}` : '';
-      lines.push({text:`${timestamp} · ${player.name} ${actions[kind]} ${item.name} ×${item.count}${storage}`,
-        title:`${player.uid} · ${item.key}${container ? ' · '+container.id : ''}`});
+      const cell=grouped && entry.position ? ` · (${entry.position.join(' ')})` : '';
+      const partLabel=part ? ` · форма ${part.shape}, позиция ${part.slot}, материал ${part.material}` : '';
+      const slotLabel=Number.isInteger(slot) ? ` · ячейка ${slot+1}` : '';
+      const detail=part?.bounds ? `Границы детали ${JSON.stringify(part.bounds)}` :
+        indices?.length ? `Индексы вокселей ${indices.join(', ')}` : '';
+      lines.push({text:`${timestamp} · ${player.name} ${actions[kind] ?? kind} ${item.name} ×${item.count}${partLabel}${storage}${slotLabel}${cell}`,
+        title:`${player.uid} · ${item.key}${container ? ' · '+container.id : ''}`,detail,
+        recent:recent && index>=entries.length-2});
     }
-    if (nextBefore) lines.push(`Более ранние записи · /history ${x} ${y} ${z} ${nextBefore}`);
+    if (nextBefore) lines.push(more ? {text:'Более ранние записи',activate:()=>more(nextBefore)} :
+      `Более ранние записи · /history ${x} ${y} ${z} ${nextBefore}`);
     showCommandLines(lines);
   }
 
@@ -372,6 +477,11 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
     selfProfile=self;
     const profiles=[...(self ? [self] : []), ...peers].sort((a,b)=>a.nickname.localeCompare(b.nickname,'ru'));
     players=profiles.map(({nickname})=>nickname);
+    const recipient=privateTarget && peers.find(({id})=>id===privateTarget.id);
+    if (recipient && recipient.nickname!==privateTarget.nickname) {
+      privateTarget={id:recipient.id,nickname:recipient.nickname};
+      updateChannel();
+    }
     connected = Boolean(self);
     byId('online-count').textContent = String(players.length);
     names.replaceChildren(...players.map(nick => {
@@ -439,11 +549,18 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
         if (await worldEditCommand(text)) finishSend(sentText);
         return;
       }
-      const message = await submit('chat', {text, channel:destination}, `Введите сообщение длиной до ${CHAT_TEXT_LIMIT} символов`);
+      const message = await submit('chat',{
+        text,channel:destination,...(privateTarget && {recipientId:privateTarget.id}),
+      },`Введите сообщение длиной до ${CHAT_TEXT_LIMIT} символов`);
       if (message) {
         finishSend(sentText);
         if (message.command) {
-          if (message.feedback) notice(message.feedback);
+          if (message.command==='socialspy' && message.feedback) showCommandLines([message.feedback]);
+          else if (message.feedback) notice(message.feedback);
+          if (message.command==='private-target') {
+            selectPrivateTarget(message.result);
+            chatInput.focus({preventScroll:true});
+          }
           if (message.command==='history' && message.result) showCellHistory(message.result);
           if (Array.isArray(message.lines)) showCommandLines(message.lines);
           try {await commandResult(message);}
@@ -461,6 +578,12 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
   };
   for (const control of [channelButton,globalToggle,draftToggle]) control.addEventListener('pointerdown',keepComposerFocus);
   channelButton.addEventListener('click', () => {
+    if (sendingChat) return;
+    if (privateTarget) {
+      selectPrivateTarget();
+      chatInput.focus({preventScroll:true});
+      return;
+    }
     if (!globalEnabled) return;
     channel = channel === 'global' ? 'local' : 'global';
     updateChannel();
@@ -497,13 +620,52 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
       dynamic.disabled=false;
     }
   });
-  clockForm.addEventListener('submit', async event => {
+  function renderClock(tick,state) {
+    selectedClockMode=clockMode(typeof state==='boolean' ? {frozen:state} : state);
+    const text=formatClock(tick);
+    if (clockText!==text) {
+      clockText=text;
+      clockButton.textContent=text;
+      clockModeTime.textContent=text;
+    }
+    clockButton.classList.toggle('frozen',selectedClockMode==='frozen');
+    const label=selectedClockMode==='real'?'Время сервера':selectedClockMode==='frozen'?'Время остановлено':'Игровое время';
+    const title=`${label} · ${controlLabel('clock')}`;
+    if (clockButton.title!==title) clockButton.title=title;
+    for (const button of clockModeButtons) {
+      const active=String(button.dataset.clockMode===selectedClockMode);
+      if (button.getAttribute('aria-pressed')!==active) button.setAttribute('aria-pressed',active);
+    }
+  }
+
+  async function applyTime(settings) {
+    if (!admin || writingTime) return;
+    writingTime=true;
+    clockSubmit.disabled=true;
+    for (const button of clockModeButtons) button.disabled=true;
+    try {
+      const result=await submit('time',settings,'Не удалось применить время');
+      if (result) {
+        renderClock(result.tick,result);
+        clockInput.value=clockText;
+      }
+    } finally {
+      writingTime=false;
+      clockSubmit.disabled=false;
+      for (const button of clockModeButtons) button.disabled=false;
+    }
+  }
+
+  for (const button of clockModeButtons) {
+    button.addEventListener('click',()=>{
+      const mode=button.dataset.clockMode;
+      if (mode!==selectedClockMode) void applyTime({mode});
+    });
+  }
+  clockForm.addEventListener('submit',event=>{
     event.preventDefault();
-    const tick = tickFromTime(clockInput.value);
-    if (!Number.isFinite(tick) || writingTime) return;
-    writingTime = true;
-    await submit('time', {tick, frozen:frozen.checked}, 'Не удалось применить время');
-    writingTime = false;
+    const tick=tickFromTime(clockInput.value);
+    if (Number.isFinite(tick)) void applyTime({tick});
   });
   teleportForm.addEventListener('submit', async event => {
     event.preventDefault();
@@ -523,19 +685,40 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
   });
 
   return {
-    setChatProfile(uid) {
-      if (draftProfile === uid) return;
-      draftProfile = uid;
-      const record = storedDraft();
-      const text = uid && record?.uid === uid ? limitChatText(record.text) : '';
-      chatInput.value = text;
-      channel = text && record.channel === 'local' ? 'local' : 'global';
+    setChatProfile(uid,profileId) {
+      selfChatId=profileId;
+      if (draftProfile===uid) return;
+      const changingProfile=Boolean(draftProfile);
+      draftProfile=uid;
+      if (changingProfile) {
+        log.replaceChildren();
+        seen.clear();
+        markChatRead();
+        scheduleChatExpiry(chatTime(),true);
+      }
+      composerBuffers.clear();
+      const record=storedDraft();
+      const matching=uid && record?.uid===uid;
+      const direct=matching && record.channel==='private';
+      privateTarget=direct && validTarget(record.target) && record.target.id!==selfChatId ? record.target : undefined;
+      const text=matching && (!direct || privateTarget) ? limitChatText(record.text) : '';
+      chatInput.value=text;
+      channel=text && record.channel==='local' ? 'local' : 'global';
       updateChannel();
       setKeepingDraft(Boolean(text.trim()));
     },
     setAdmin(allowed) {
       const changed=admin!==Boolean(allowed);
       admin=Boolean(allowed);
+      if (changed && !admin) {
+        for (const row of log.querySelectorAll('.chat-spy-message')) {
+          seen.delete(Number(row.dataset.messageId));
+          unreadRows.delete(row);
+          row.remove();
+        }
+        updateUnread();
+        scheduleChatExpiry(chatTime(),true);
+      }
       if (!admin&&panel&&panel!=='chat') close(false);
       clockButton.disabled=teleportButton.disabled=warpButton.disabled=!connected||!admin;
       teleportButton.hidden=warpButton.hidden=byId('touch-teleport').hidden=!admin;
@@ -551,7 +734,7 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
       if ((active && panel === 'chat' && openedFromPause) || (!active && clockForm.classList.contains('docked'))) close(false);
       else renderPanels();
     },
-    keydown(event, playing) {
+    keydown(event, playing, control) {
       if (chat.classList.contains('docked') && chat.contains(event.target)) {
         if (event.code === 'Escape') { event.preventDefault(); event.target.blur?.(); }
         return true;
@@ -561,12 +744,12 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
         return true;
       }
       if (!playing || !connected) return false;
-      if (event.code === 'Tab') {
+      if (control === 'players') {
         event.preventDefault();
         showOnline(true);
         return true;
       }
-      const next = {KeyT:'chat', Enter:'chat', NumpadEnter:'chat', KeyL:'clock', KeyG:'teleport'}[event.code];
+      const next = ['chat','clock','teleport'].includes(control) ? control : null;
       if (!event.repeat && next && (next==='chat'||admin)) {
         event.preventDefault();
         open(next);
@@ -574,8 +757,8 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
       }
       return false;
     },
-    keyup(event) {
-      if (event.code === 'Tab' && onlineVisible) { event.preventDefault(); showOnline(false); }
+    keyup(event,control) {
+      if (control === 'players' && onlineVisible) { event.preventDefault(); showOnline(false); }
     },
     blur() { showOnline(false); },
     roster,
@@ -594,16 +777,9 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
       scheduleChatExpiry(chatTime(), updateClock);
     },
     message:receiveChat,
-    updateClock(tick, isFrozen) {
-      const text = formatClock(tick);
-      if (clockText !== text || clockButton.classList.contains('frozen') !== isFrozen) {
-        clockText = text;
-        clockButton.textContent = text;
-        clockButton.classList.toggle('frozen', isFrozen);
-        clockButton.title = isFrozen ? 'Время остановлено · L' : 'Игровое время · L';
-      }
-    },
-    clockState(state) { frozen.checked = state.frozen; },
+    showCellHistory,
+    updateClock:renderClock,
+    clockState(state) { renderClock(state.tick,state); },
     weatherState(state) {
       dynamicWeather=state.dynamic;
       dynamic.checked=dynamicWeather;

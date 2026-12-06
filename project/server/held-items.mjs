@@ -84,6 +84,14 @@ export function createHeldItems({inventory,survival,clock,eye,body,visible,canUs
     if (type==='cancel') {drawing.delete(player);return {};}
     canUse(player);
     const state=inventory.read(player), stack=state.slots[state.selected];
+    if (survival.protectedAfterRespawn?.(player)) {
+      const profile=type==='consume' ? consumableProfile(stack) : null;
+      if (type==='bow-start' || type==='bow-release' ||
+          profile?.splash && (profile.effect==='harming'||profile.effect==='poison')) {
+        drawing.delete(player);
+        throw new RequestError(403,'respawn_protected');
+      }
+    }
     if (type==='bow-start') {
       if (stack?.key!==bow) throw new RequestError(409,'held_item_changed');
       if (canConsume(player) && availableArrow(player)<0) throw new RequestError(409,'arrows_required');

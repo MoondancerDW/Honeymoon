@@ -44,9 +44,10 @@ function createLog(directory, onError) {
     openDay: day => append(day,''),
     record(entry, {logDay,timestamp}, origin) {
       const position = confirmedPosition(origin);
-      const line = [timestamp,entry.channel ?? 'system',entry.kind,logField(entry.nickname),
-        logField(entry.kind === 'rename' ? entry.newNickname : entry.text),JSON.stringify(position)].join('\t')+'\n';
-      append(logDay,line);
+      const fields=[timestamp,entry.channel ?? 'system',entry.kind,logField(entry.nickname),
+        logField(entry.kind === 'rename' ? entry.newNickname : entry.text),JSON.stringify(position)];
+      if (entry.channel==='private') fields.push(logField(entry.senderId),logField(entry.recipientId),logField(entry.recipientNickname));
+      append(logDay,fields.join('\t')+'\n');
     },
     flush:()=>pending,
   };
@@ -106,6 +107,10 @@ export function createChat({store, publish, recipients, now = Date.now, logDirec
     history: player => snapshot(player).entries,
     latestId: store.latestChatId,
     snapshot,
+    lastContact(player,id) {
+      const entry=store.lastPrivateChat(player,cutoff(now()));
+      return entry && (entry.senderId===id ? entry.recipientId : entry.senderId);
+    },
     stamp,
     publishRecorded,
     close() {
@@ -120,20 +125,25 @@ export function createChat({store, publish, recipients, now = Date.now, logDirec
       if (!joined) sent.delete(profile.id);
       add({kind:joined ? 'join' : 'leave',...author(profile,player)});
     },
-    message(profile, body, player, origin) {
+    message(profile, body, player, origin, target) {
       const position = confirmedPosition(origin);
       if (!profile || !position) throw new RequestError(409, 'not_online');
-      const channel = body.channel ?? 'global';
-      if (channel !== 'global' && channel !== 'local') throw new RequestError(400, 'invalid_chat_channel');
-      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const channel = body?.channel ?? 'global';
+      if (channel !== 'global' && channel !== 'local' && !(channel==='private' && target)) {
+        throw new RequestError(400, 'invalid_chat_channel');
+      }
+      const text = typeof body?.text === 'string' ? body.text.trim() : '';
       if (!text || limitChatText(text) !== text || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(text)) {
         throw new RequestError(400, 'invalid_chat');
       }
       const time = now();
       const recent = (sent.get(profile.id) || []).filter(previous => time - previous < rateWindow);
       if (recent.length >= 5) throw new RequestError(429, 'chat_rate_limit');
-      const audience = channel === 'local' ? [...new Set([player, ...recipients(position)])] : null;
-      const entry = add({kind:'message',...author(profile,player),text,channel},audience,stamp(time),position);
+      const audience = channel==='private' ? [player,target.player] :
+        channel==='local' ? [...new Set([player,...recipients(position)])] : null;
+      const metadata=target ? {recipientId:target.id,recipientNickname:target.nickname} : {};
+      const entry = add({kind:'message',...author(profile,player),senderId:profile.id,text,channel,...metadata},
+        audience,stamp(time),position);
       recent.push(time);
       sent.set(profile.id, recent);
       return entry;

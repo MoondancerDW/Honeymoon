@@ -5,6 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {RequestError} from './errors.mjs';
 
 const batchSize=256;
+const exportBatchSize=64;
 const retentionCheckMs=60*60*1000;
 const queryLimit=50;
 
@@ -86,6 +87,16 @@ export function createWorldAudit(storeDb,state) {
     WHERE x=$x AND y=$y AND z=$z
     AND (at,seq)<(SELECT at,seq FROM events WHERE seq=$before AND x=$x AND y=$y AND z=$z)
     ORDER BY at DESC,seq DESC LIMIT $limit`);
+  const entryAt=db.prepare('SELECT at,x,y,z FROM events WHERE seq=?');
+  const groupLatest=db.prepare('SELECT seq,id,at,x,y,z,event FROM events WHERE x=? AND y=? AND z=? ORDER BY at DESC,seq DESC LIMIT ?');
+  const groupBefore=db.prepare(`SELECT seq,id,at,x,y,z,event FROM events
+    WHERE x=? AND y=? AND z=? AND (at,seq)<(?,?) ORDER BY at DESC,seq DESC LIMIT ?`);
+  const groupExport=db.prepare(`SELECT seq,id,at,x,y,z,event FROM events
+    WHERE x=? AND y=? AND z=? AND (at,seq)>(?,?) AND seq<=? ORDER BY at,seq LIMIT ?`);
+  const lastSequence=db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM events');
+  const differingTime=(a,b)=>a.at-b.at || a.seq-b.seq;
+  const withPosition=({seq,id,at,x,y,z,event})=>({...JSON.parse(event),seq,id,at,position:[x,y,z]});
+  const distinctPositions=positions=>[...new Map(positions.map(point=>[point.join(','),point])).values()];
   let nextPrune=0;
   let nextWarning=0;
 
@@ -148,6 +159,35 @@ export function createWorldAudit(storeDb,state) {
       const nextBefore=rows.length>limit ? rows[limit-1].seq : null;
       const entries=rows.slice(0,limit).reverse().map(({seq,id,at,event})=>({seq,id,at,...JSON.parse(event)}));
       return {position,entries,nextBefore};
+    },
+    readGroup(position,cells,{before,limit=queryLimit}={}) {
+      while (flush()) {}
+      const positions=distinctPositions(cells);
+      const cursor=before===undefined ? null : entryAt.get(before);
+      if (before!==undefined && (!cursor || !positions.some(([x,y,z])=>x===cursor.x && y===cursor.y && z===cursor.z))) {
+        return {position,positions,entries:[],nextBefore:null};
+      }
+      const rows=positions.flatMap(point=>cursor ?
+        groupBefore.all(...point,cursor.at,before,limit+1) : groupLatest.all(...point,limit+1))
+        .sort((a,b)=>differingTime(b,a));
+      const nextBefore=rows.length>limit ? rows[limit-1].seq : null;
+      return {position,positions,entries:rows.slice(0,limit).reverse().map(withPosition),nextBefore};
+    },
+    exportGroup(cells) {
+      while (flush()) {}
+      const positions=distinctPositions(cells);
+      const {seq:maxSeq}=lastSequence.get();
+      return (function* () {
+        let at=Number.MIN_SAFE_INTEGER,seq=0;
+        while (true) {
+          const rows=positions.flatMap(point=>groupExport.all(...point,at,seq,maxSeq,exportBatchSize)).sort(differingTime);
+          if (!rows.length) return;
+          for (const row of rows.slice(0,exportBatchSize)) {
+            yield withPosition(row);
+            ({at,seq}=row);
+          }
+        }
+      })();
     },
     close() {
       maintain();

@@ -73,8 +73,13 @@ async function joinProtocolPlayer(nickname) {
 
 async function setTime(page, time, frozen) {
   if (!await page.locator('#clock-form').isVisible()) await page.keyboard.press('KeyK');
+  const mode=page.locator(`[data-clock-mode="${frozen?'frozen':'fast'}"]`);
+  if (await mode.getAttribute('aria-pressed')!=='true') {
+    await mode.click();
+    await page.waitForFunction(mode=>document.querySelector(`[data-clock-mode="${mode}"]`).getAttribute('aria-pressed')==='true',
+      frozen?'frozen':'fast');
+  }
   await page.locator('#clock-input').fill(time);
-  await page.locator('#clock-frozen').setChecked(frozen);
   await page.locator('#clock-form button[type=submit]').click();
   await page.waitForFunction(({time,frozen}) => (!frozen || document.querySelector('#clock-toggle').textContent === time) &&
     honeymoon.time().frozen === frozen, {time,frozen});

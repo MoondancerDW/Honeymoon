@@ -22,7 +22,7 @@ function mountData(entity) {
 
 function contentsStack({id,Damage=0,Block,tag}) {
   const cell=Block || id<256 ? `legacy:${id}:${Damage&15}` : undefined;
-  return {key:cell??`creative:${id}:${Damage}`,count:1,...(cell&&{cell}),...(tag&&{tag})};
+  return {key:cell??`creative:${id}:${Damage}`,count:1,...(cell&&{cell}),...(tag&&{nbt:tag})};
 }
 
 function tombstone({key,position,type},revision) {
