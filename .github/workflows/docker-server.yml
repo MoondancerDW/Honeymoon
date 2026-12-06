@@ -1,0 +1,32 @@
+name: Honeymoon Docker smoke
+
+on:
+  push:
+    branches: [codex/docker-server]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate updater and test the installer and one real container update
+        run: |
+          python3 -m unittest discover -s project/deploy/docker/ops -p 'test_*.py'
+          bash project/deploy/docker/smoke.sh "$RUNNER_TEMP/honeymoon-smoke"
+      - name: Container status and startup log
+        if: always()
+        run: |
+          installation="$RUNNER_TEMP/honeymoon-smoke/honeymoon-docker"
+          if [ -f "$installation/.env" ]; then
+            cd "$installation"
+            docker compose ps --all
+            docker compose logs --tail 60
+            docker compose down
+          fi

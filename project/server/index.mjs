@@ -241,12 +241,12 @@ async function serveFile(request, response, path) {
   return true;
 }
 
-function staticPath(path, project, generated) {
+function staticPath(path, project, generated, vendorDir) {
   if (path === '/') return join(project, 'client', 'index.html');
   if (path === '/honeymoon.webmanifest') return join(project, 'client', 'honeymoon.webmanifest');
   if (path === '/generated/weather/biomes.json') return join(generated, 'weather', 'biomes.json');
   const vendor = path.match(/^\/vendor\/(?:three\/)?(three\.(?:module|core)\.js)$/);
-  if (vendor) return join(project, 'node_modules', 'three', 'build', vendor[1]);
+  if (vendor) return join(vendorDir, vendor[1]);
   const name = path.match(/^\/(?:client\/)?([a-zA-Z0-9][a-zA-Z0-9_.-]*\.(?:m?js|css|html|png|svg|webp))$/);
   if (name) return join(project, 'client', name[1]);
   const shared = path.match(/^\/world\/([a-zA-Z0-9][a-zA-Z0-9_.-]*\.mjs)$/);
@@ -263,6 +263,7 @@ function staticPath(path, project, generated) {
 export function createHoneymoonServer({
   project = PROJECT,
   generated = join(project, 'generated'),
+  vendorDir = join(project, 'node_modules', 'three', 'build'),
   state = join(project, 'state', 'honeymoon.sqlite'),
   soloCache,
   geometry,
@@ -1550,7 +1551,7 @@ export function createHoneymoonServer({
       if (!base.manifest.terrain?.some(ring => ring.file === terrain[1])) throw new RequestError(404, 'not_found');
       return serveWorld(request, response, path, () => readFileSync(join(generated, 'world', terrain[1])));
     }
-    const filename = staticPath(path, project, generated);
+    const filename = staticPath(path, project, generated, vendorDir);
     if (!filename || !await serveFile(request, response, filename)) throw new RequestError(404, 'not_found');
   }
 

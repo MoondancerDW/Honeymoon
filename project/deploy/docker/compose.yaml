@@ -1,0 +1,53 @@
+services:
+  game:
+    build: .
+    image: honeymoon-linux:node24
+    user: "${HONEYMOON_UID:-1000}:${HONEYMOON_GID:-1000}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      HONEYMOON_PUBLIC_URL: ${HONEYMOON_PUBLIC_URL:?Set HONEYMOON_PUBLIC_URL in .env}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "${HONEYMOON_BIND_ADDRESS:-0.0.0.0}:${HONEYMOON_HOST_PORT:-4173}:4173"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    volumes:
+      - type: bind
+        source: ${HNM_APP_DIR:-./current}
+        target: /app
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HNM_DATA_DIR:-./data}
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./generated
+        target: /generated
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./private-media
+        target: /private-media
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/build').then(r=>{process.exitCode=r.ok?0:1},()=>{process.exitCode=1})"]
+      interval: 20s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

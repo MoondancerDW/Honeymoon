@@ -1,0 +1,15 @@
+[Unit]
+Description=Install verified Honeymoon runtime patches from the local inbox
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/honeymoon
+ExecStart=/usr/bin/python3 /opt/honeymoon/ops/update.py scan
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+NoNewPrivileges=yes
+TimeoutStartSec=20min
