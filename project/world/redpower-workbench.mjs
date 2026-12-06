@@ -141,3 +141,39 @@ export function matchRedPowerWorkbench(grid) {
     mergeOutput(parts,grid[4])??newSaw(grid,ingredients.length);
   return output ? {output} : null;
 }
+
+export function redPowerWorkbenchGuide() {
+  const rows=[];
+  const solid=[0,16,27,17,28,29,30], hollow=[24,25,31,26,32,33,34];
+  for (const [material,{key,hardness}] of materials) {
+    const part=shape=>microblockOutput(shape,material)?.key;
+    const blades=[...saws].filter(([,saw])=>saw.sharpness>=hardness).map(([id])=>`creative:${id}:*`);
+    const cut=(direction,size,note)=>{
+      for (const [from,to] of direction) rows.push({size,inputs:[blades,from===-1?key:part(from)],output:[part(to),2],note});
+    };
+    cut(vertical,[1,2],'Пила над или под заготовкой делит её по толщине.');
+    cut(horizontal,[2,1],'Пила справа или слева от заготовки вырезает полоски или углы.');
+    for (const [from,to] of columns) rows.push({inputs:[part(from)],output:[part(to),1]});
+    for (const [from,to] of hollowByFace) {
+      const inputs=Array(9).fill(part(from));
+      inputs[4]=null;
+      rows.push({size:[3,3],inputs,output:[part(to),8],note:'Восемь одинаковых деталей по краям образуют полые панели.'});
+    }
+    for (const [shapes,outputs] of [[solid,facesByThickness],[hollow,hollowByThickness]]) {
+      for (const [index,shape] of shapes.entries()) rows.push({inputs:[part(shapes[0]),part(shape)],
+        output:[part(outputs[index+2]),1],note:'Можно объединять детали одного материала и типа по суммарной толщине.'});
+    }
+    for (const [input,count,result] of [[21,2,0],[22,2,16],[23,2,17],[23,4,'block'],
+      [18,2,21],[19,2,22],[20,2,23],[18,4,0],[19,4,16],[20,4,17],[20,8,'block']]) {
+      rows.push({inputs:Array(count).fill(part(input)),output:[part(result),1],
+        note:'Сложите части одного материала. Результат зависит от количества и толщины.'});
+    }
+  }
+  for (let color=0;color<16;color++) {
+    const key=`creative:9268:${color}`;
+    const bags=Array.from({length:16},(_,damage)=>`creative:9268:${damage}`).filter(bag=>bag!==key);
+    rows.push({inputs:[bags,`creative:351:${15-color}`],output:[key,1],
+      note:'Покраска меняет цвет сумки и сохраняет содержимое.'});
+  }
+  return rows;
+}

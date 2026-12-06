@@ -1,4 +1,5 @@
-import {blockState} from './block-interactions.mjs';
+import {blockKey,blockState} from './block-interactions.mjs';
+import {releaseBlock} from './vanilla-release.mjs';
 
 export const cakeBlock = 92;
 export const flowerPot = 140;
@@ -19,6 +20,20 @@ export function pottedPlantMeta(stack) {
   return Math.max(index,0);
 }
 
+export function releasePottedPlantKey(key) {
+  if (typeof key!=='string') return null;
+  const [id,meta]=blockState(key);
+  if (key!==blockKey(id,meta) || meta>15) return null;
+  if (id===releaseBlock.flower && meta<=8) return key;
+  if (id===releaseBlock.sapling && (meta&7)<=1) return blockKey(id,meta&1);
+  return null;
+}
+
+export function releasedPlantInPot(cell) {
+  const [id,meta]=blockState(cell);
+  return id===flowerPot && meta===0 ? releasePottedPlantKey(cell.object?.data?.pottedPlant) : null;
+}
+
 export function jarInsert(stack) {
   if (stack?.key==='creative:357:0') return 'cookie';
   if (blockState(stack?.cell??stack?.key)[0]===2160) return 'firefly';
@@ -26,7 +41,7 @@ export function jarInsert(stack) {
 
 export function decorationContents(cell) {
   const [id,meta]=blockState(cell);
-  const plant=id===flowerPot && pottedPlantKey(meta);
+  const plant=id===flowerPot && (pottedPlantKey(meta)??releasedPlantInPot(cell));
   if (plant) return {key:plant,cell:plant,count:1};
   if (id!==glassJar) return null;
   if (cell?.object?.data?.jarContent==='cookie') return {key:'creative:357:0',count:1};

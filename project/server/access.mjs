@@ -385,7 +385,7 @@ export function createAccess(store,{inviteRequired=false,singlePlayer=false,owne
     return {ok:true};
   }
 
-  return {authenticate,signIn,bootstrap,view,isAdmin,requireUnbanned,adminTarget,setRole,setBan,listAdmin,listUids,issue,revokeInvite,revokeDevice,profiles:()=>profileList.all(),account:uid=>
+  return {authenticate,signIn,bootstrap,view,isAdmin,isOwner:uid=>uid===owner(),requireUnbanned,adminTarget,setRole,setBan,listAdmin,listUids,issue,revokeInvite,revokeDevice,profiles:()=>profileList.all(),account:uid=>
     typeof uid==='string'&&uidPattern.test(uid)?account.get(uid):undefined,
   npcEditor:{available:singlePlayer||Boolean(expected),isAdmin,require(uid) {
     if (!isAdmin(uid)) throw new RequestError(403,'npc_editor_required');

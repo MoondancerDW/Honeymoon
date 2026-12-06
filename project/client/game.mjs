@@ -37,6 +37,8 @@ import {FAKE_WATER,bucketCell,bucketKeys,fluidState} from '../world/fluid-state.
 import {detailCoverage} from '../world/full-detail.mjs';
 import {bookType,itemTooltip,plainMinecraftText,stackRevision} from '../world/item-text.mjs';
 import {blockedPlaceTargets, cakeBlock, flowerPot, glassJar, workbenchBlock} from '../world/decorative-blocks.mjs';
+import {isWoodenDoor} from '../world/doors.mjs';
+import {releaseBlock,releaseSlabMerge} from '../world/vanilla-release.mjs';
 import {paintingItemKey} from '../world/paintings.mjs';
 import {placementHeading} from '../world/placement-heading.mjs';
 import {formatMinecraftId,minecraftItemCode,minecraftTargetCode} from '../world/minecraft-id.mjs';
@@ -269,11 +271,12 @@ const npcUi=createNpcUi({command:npcCommand,onTeleport:receiveNpcTeleport,
   clearPreview:canvas=>view.npcs?.clearPreview(canvas),pause,resume,notice});
 const modeUi=createPlayerModeUi({element,notice,pause,resume,changed:updateGameMode,revive:revivePlayer,receiveSpectator:applySpectatorState,
   inventory:()=>inventory,entryFor:entryForInventoryStack,drawItem:drawCreativeIcon,
+  moveInventory:(from,to)=>inventoryAction('inventory_move',{from,to}),
   fetchModes:()=>json('/api/modes',{signal:AbortSignal.timeout(5000)}),
   changeMode:fields=>post('modes',fields,AbortSignal.timeout(5000)),
-  async craft(recipe,station,grid) {
+  async craft(recipe,station,grid,options) {
     if (station && !await flushPosition()) return {ok:false,body:{error:'workbench_too_far'}};
-    const result=await post('craft',{recipe,station,grid},AbortSignal.timeout(5000));
+    const result=await post('craft',{recipe,station,grid,options},AbortSignal.timeout(5000));
     if (result.body?.inventory) applyInventory(result.body.inventory);
     return result;
   }});
@@ -584,9 +587,16 @@ const messages = {
   voxel_material_limit: 'В кубе уже слишком много разных материалов',
   outside_playable_area: 'Граница района', protected_cell: 'Это часть контрольной механики',
   no_interaction: 'С этим объектом нельзя взаимодействовать',
+  dark_oak_needs_square: 'Для тёмного дуба нужны четыре саженца квадратом 2 × 2',
+  tree_obstructed: 'Дереву не хватает свободного места',
   stale_container: 'Хранилище изменилось. Повторите действие',
   not_a_container: 'Хранилище больше недоступно',
   wrong_container_item: 'Этот предмет не подходит для ячейки',
+  mailbox_deposit_only: 'Забрать письма и посылки может владелец почтового ящика',
+  mailbox_owner_required: 'Убрать почтовый ящик может его владелец',
+  mailbox_slot_occupied: 'Выберите свободную почтовую ячейку',
+  mailbox_not_empty: 'Заберите содержимое перед тем, как убрать почтовый ящик',
+  mailbox_unavailable: 'Владелец почтового ящика неизвестен',
   not_a_bag:'Сумка больше недоступна', stale_bag:'Содержимое сумки изменилось. Повторите действие',
   invalid_bag_contents:'Содержимое сумки не удалось прочитать', bag_slot_locked:'Открытую сумку нельзя переместить',
   bag_nesting:'Эту сумку нельзя положить внутрь', wrong_bag_item:'В этот мешочек можно класть только подходящие семена',
@@ -1950,7 +1960,15 @@ async function action(type, sneaking = false, tapTool = false) {
   const frame = frameTarget && !chiseling && ['place','remove','interact'].includes(type) &&
     (frameTarget.kind!=='painting' || type==='remove') ? frameTarget : null;
   const selectedBlock=heldTool==='bow' && (npcTarget||hitPlayer)?0:blockState(selection?.cell)[0];
-  if (!frame && !chiseling && !sneaking && type==='place' && blockedPlaceTargets.has(selectedBlock)) {
+  if (!frame && !chiseling && type==='place' && !bagSneaking(sneaking) &&
+      [releaseBlock.hopper,releaseBlock.dropper,releaseBlock.trappedChest,releaseBlock.comparator,releaseBlock.poweredComparator]
+        .includes(selectedBlock)) {
+    repeatPlacement=false;
+    return interact();
+  }
+  const useDoor=isWoodenDoor(selectedBlock) && !bagSneaking(sneaking);
+  const fertilize=selectedBlock===releaseBlock.sapling && held?.key==='creative:351:15';
+  if (!frame && !chiseling && !sneaking && type==='place' && (useDoor || fertilize || blockedPlaceTargets.has(selectedBlock))) {
     repeatPlacement=false;
     if (selectedBlock===workbenchBlock) return openWorkbench();
     type='interact';
@@ -2065,7 +2083,9 @@ async function action(type, sneaking = false, tapTool = false) {
     request.against = {x: target.x, y: target.y, z: target.z};
     const embedsInLiquid = getKey(target.cell) !== FAKE_WATER && liquidKind(target.cell) &&
       canLogLiquid(clipboard,neighbors,world.models);
-    if (!embedsInLiquid) {
+    const slabFace=target.offset[1]===0?2:Number(target.offset[1]>0);
+    const joinsSlab=releaseSlabMerge(...blockState(target.cell),...blockState(clipboard),slabFace);
+    if (!embedsInLiquid && !joinsSlab) {
       request.x += target.offset[0];
       request.y += target.offset[1];
       request.z += target.offset[2];

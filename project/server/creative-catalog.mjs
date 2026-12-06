@@ -9,6 +9,8 @@ import {FAKE_WATER} from '../world/fluid-state.mjs';
 import {NPC_EDITOR_WAND_ID,NPC_EDITOR_WAND_KEY} from '../world/npc-editor-wand.mjs';
 import {lightingPlacementName} from '../world/placement-lighting.mjs';
 import {modWorkbenchData} from '../world/mod-workbench-data.mjs';
+import {mailboxId,mailboxKey,mailboxName} from '../world/mailbox.mjs';
+import {vanillaReleaseBlocks,vanillaReleaseItems} from '../world/vanilla-release.mjs';
 
 const rails = [
   [66, 'Рельсы', 'Rail'],
@@ -93,7 +95,11 @@ export function readCreativeCatalog(generated, project = fileURLToPath(new URL('
   }
   if (!captured.has(FAKE_WATER)) catalog.entries.push({key:FAKE_WATER,id:4095,meta:0,
     name:'Фальшивая вода',english:'Fake Water',mod:'Lilium Moonlight',category:'nature',technical:false,placeable:true});
-  const extra = new Map([minecart,frame,invisibleFrame,boat,npcWand,painting,...placeableProps].map(item => [item.key,item]));
+  if (!captured.has(mailboxKey)) catalog.entries.push({key:mailboxKey,id:mailboxId,meta:0,
+    name:mailboxName,english:'Mailbox',mod:'Lilium Moonlight',category:'decor',technical:false,placeable:true});
+  for (const entry of vanillaReleaseBlocks) if (!captured.has(entry.key)) catalog.entries.push({...entry});
+  const extra = new Map([minecart,frame,invisibleFrame,boat,npcWand,painting,...placeableProps,...vanillaReleaseItems]
+    .map(item => [item.key,{...item}]));
   for (const {id,damage,name,english,mod} of flatItems) {
     if (!Number.isInteger(id) || id < 1 || id > 32767 || !Number.isInteger(damage) || damage < 0 || damage > 32767 ||
         typeof name !== 'string' || !name) continue;

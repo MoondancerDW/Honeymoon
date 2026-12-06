@@ -1,4 +1,6 @@
 import {blockState} from './block-interactions.mjs';
+import {mailboxId,mailboxItemsField,mailboxName,mailboxSlots,mailboxType} from './mailbox.mjs';
+import {releaseBlock} from './vanilla-release.mjs';
 
 const items = (title, size, type, field = 'Items', options = {}) => ({title, size, type, field, ...options});
 const chest = items('Сундук', 27, 'Chest', 'Items', {lid:'open', pair:true});
@@ -53,11 +55,14 @@ const blocks = {
   84:items('Проигрыватель', 1, 'RecordPlayer', 'RecordItem', {single:true, filter:'record'}),
   117:items('Варочная стойка', 4, 'Cauldron'),
   130:ender,
-  2248:items('Письменный стол', 9, 'WritingDeskTile', 'Inventory', {filter:'desk'}),
+  [releaseBlock.trappedChest]:{...chest,title:'Сундук-ловушка'},
+  [releaseBlock.hopper]:items('Загрузочная воронка',5,'Hopper'),
+  [releaseBlock.dropper]:items('Выбрасыватель',9,'Dropper'),
+  2248:items('Письменный стол', 9, 'WritingDeskTile', 'Inventory'),
   2249:items('Стойка для брони', 4, 'ArmorStandTile', 'StandInventory', {filter:'armor'}),
-  2250:items('Книжный шкаф', 16, 'BookcaseTile', 'Inventory', {filter:'book'}),
+  2250:items('Книжный шкаф', 16, 'BookcaseTile', 'Inventory'),
   2251:items('Деревянная табличка для предметов', 3, 'WoodLabelTile', 'LabelInventory', {limit:1}),
-  2252:items('Полка для зелий', 12, 'PotionShelfTile', 'PotionInventory', {filter:'potion', limit:1}),
+  2252:items('Полка для зелий', 12, 'PotionShelfTile', 'PotionInventory', {limit:1}),
   2253:items('Стойка для инструментов', 4, 'ToolRackTile', 'RackInventory', {limit:1}),
   2254:items('Полка', 4, 'GenericShelfTile', 'ShelfInventory', {limit:1}),
   2255:items('Витрина для оружия', 1, 'WeaponCaseTile', 'CaseInventory', {lid:'LidOpen', limit:1}),
@@ -65,6 +70,7 @@ const blocks = {
   3001:campfire,
   3255:items('Облачная дробилка', 3, 'mlb_cloudmasher'),
   3256:items('Облачная дробилка', 3, 'mlb_cloudmasher'),
+  [mailboxId]:items(mailboxName, mailboxSlots, mailboxType, mailboxItemsField, {ownerAccess:true}),
 };
 
 export function containerSpec(cell) {

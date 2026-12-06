@@ -8,6 +8,10 @@ import { registerMechanics } from './mechanics.mjs';
 import { PLAYER, physics } from './physics.mjs';
 import { createMinecarts } from './minecarts.mjs';
 import { createDroppedItems } from './dropped-items.mjs';
+import {createReleaseStorage} from './vanilla-release-storage.mjs';
+import {createFurnaces} from './furnaces.mjs';
+import {isFurnace} from '../world/furnace-rules.mjs';
+import {boneMeal,releaseSapling,releaseTree} from '../world/release-trees.mjs';
 import { createFluidSimulation } from './fluids.mjs';
 import { createInventory, inventoryInput, isInventoryAction } from './inventory.mjs';
 import {offhandAppearance} from '../world/item-appearance.mjs';
@@ -15,6 +19,7 @@ import {itemStackPortion} from '../world/item-stack.mjs';
 import { containerActions, containerInput, createContainers } from './containers.mjs';
 import {bagOpenInput,bagMoveInput,createBags} from './bags.mjs';
 import { withoutContainerContents } from '../world/containers.mjs';
+import {hasMailboxMail,mailboxKey,mailboxType} from '../world/mailbox.mjs';
 import { basicRecipes,classifyTool,harvestRule,hoedCell,meleeDamage } from '../world/survival-tools.mjs';
 import {createHeldItems} from './held-items.mjs';
 import { createBoats } from './boats.mjs';
@@ -30,7 +35,9 @@ import { isRideableMinecart, minecartHit, minecartSeat } from '../world/minecart
 import { isRideableBoat,boatHeading,boatHit,boatSeat } from '../world/boats.mjs';
 import { pistonHead } from './pistons.mjs';
 import { orientedRail, railFor } from '../world/rails.mjs';
-import { blockKey, blockState, buttonDuration, jammyAppliance, pressurePlate, relatedBlockStates, signalSides } from '../world/block-interactions.mjs';
+import { blockKey, blockState, buttonDuration, jammyAppliance, pressurePlate, relatedBlockStates, signalSides, weightedPlate } from '../world/block-interactions.mjs';
+import {doorClearance,doorIds,doorItem,doorOrientation,doorPair,isDoor} from '../world/doors.mjs';
+import {releaseBlock,releaseSlabMerge,vanillaReleaseStateKeys} from '../world/vanilla-release.mjs';
 import { CREATIVE_BOAT_KEY,CREATIVE_FRAME_KEY,CREATIVE_INVISIBLE_FRAME_KEY,CREATIVE_MINECART_KEY,itemPlacementCells,shapedLampData,
   signItemKey,signPlacementCell } from '../world/creative-items.mjs';
 import { fluidAt, fluidCurrent, liquidLevel, movementMedium } from '../world/block-movement.mjs';
@@ -45,7 +52,7 @@ import {JUMP_CHARGE_BONUS,JUMP_CHARGE_LIMIT,JUMP_CHARGE_RECHARGE_MS,MAGIC_TELEPO
   MAGIC_TELEPORT_VERTICAL,ponyAbilities} from '../world/pony-abilities.mjs';
 import {grassBlock, isTreeLog, plainDirt} from '../world/tree-logs.mjs';
 import {cakeBlock, decorationContents, flowerPot, glassJar, jarInsert,
-  pottedPlantMeta, workbenchBlock} from '../world/decorative-blocks.mjs';
+  pottedPlantMeta,releasePottedPlantKey,workbenchBlock} from '../world/decorative-blocks.mjs';
 import {orientPlacedBlock,orientWallAttachment,placementFace,placementHeading,placementRotation} from '../world/placement-heading.mjs';
 import {orientedLightPlacement} from '../world/placement-lighting.mjs';
 import {modWallPlacement,orientModBlock,orientModObject} from '../world/placement-mods.mjs';
@@ -54,6 +61,7 @@ import {craftStack,craftingIngredientKey} from '../world/crafting-catalog.mjs';
 import {craftWorkbenchGrid,craftingInventoryStack} from './workbench-grid.mjs';
 import {paintingItemKey} from '../world/paintings.mjs';
 import {seedPlant,seedSoil,seedSpiral} from '../world/seed-plants.mjs';
+import {auditContainer,createWorldActionAudit} from './world-action-audit.mjs';
 
 const partActions = new Set(['copy_part', 'place_part', 'remove_part']);
 const voxelActions = new Set(['copy_voxel', 'place_voxel', 'remove_voxel']);
@@ -69,7 +77,7 @@ const actions = new Set(['place', 'remove', 'remove_microblocks', 'copy', 'inter
 const axes = ['x', 'y', 'z'];
 const faceOffsets = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
 const bedDirections = [[0,1], [-1,0], [0,-1], [1,0]];
-const pairedBlocks = new Set([26, 64, 71]);
+const pairedBlocks = new Set([26,...doorIds]);
 const signBlocks = new Set([63, 68]);
 const mountingMeta = [0, 5, 4, 3, 2, 1];
 const MOVEMENT_GRACE = 0.24;
@@ -258,9 +266,15 @@ function signObject(position, lines, original) {
 }
 
 export function newCreativeObject(key, position, input, item) {
+  if (key===mailboxKey) return {type:mailboxType,position,key:`tile:${position.join(':')}`,
+    data:{Rot:placementHeading(input.yaw??0)}};
   const [id, meta] = blockState(key);
   let type = jammyAppliance(id, meta) ? 'JammyAppliance' : id === 2255 ? 'WeaponCaseTile' : id === 23 ? 'Trap' : null;
   let data = {};
+  if ([releaseBlock.trappedChest,releaseBlock.hopper,releaseBlock.dropper].includes(id)) {
+    type = id===releaseBlock.trappedChest ? 'Chest' : id===releaseBlock.hopper ? 'Hopper' : 'Dropper';
+    data={Items:[]};
+  }
   if (id===glassJar) {
     type='FireflyJar';
     data={jarContent:'empty'};
@@ -288,7 +302,8 @@ export function newCreativeObject(key, position, input, item) {
 export function createGame(base, store, geometry, {
   clock = () => performance.timeOrigin + performance.now(), modules, allowRemoval = false, models, creativeBlocks = new Set(),
   creativeItems = new Map(), playerSize = () => 'normal', playerPonyType = () => 'earth',
-  survival, survivalChanged, persistPositions = false,
+  survival, survivalChanged, persistPositions = false, auditItemName = key=>creativeItems.get(key)?.name,
+  daylight, npcPlateEntities,
 } = {}) {
   const positions = new Map();
   const flightPreferences = new Map();
@@ -313,10 +328,14 @@ export function createGame(base, store, geometry, {
   const {minY,maxY} = base.manifest.bounds;
   const maximumFallSpeed = Math.sqrt(FREE_FALL_START_SPEED ** 2 + 2 * WORLD_GRAVITY * (maxY + 1 - minY));
   const diagnostic = mechanics.find(module => module.id === 'diagnostic');
-  const catalog = new Set([...(base.catalog ?? []), ...creativeBlocks]);
+  const catalog = new Set([...(base.catalog ?? []), ...creativeBlocks, ...vanillaReleaseStateKeys]);
+  if ([...catalog].some(isFurnace)) {
+    for (const id of [61,62]) for (let meta=0;meta<16;meta++) catalog.add(blockKey(id,meta));
+  }
   catalog.add('legacy:9:0');
   catalog.add('legacy:11:0');
   for (const item of creativeItems.values()) if (item.blockKey) catalog.add(item.blockKey);
+  for (const id of doorIds.slice(2)) for (let meta=0;meta<16;meta++) catalog.add(blockKey(id,meta));
   if (catalog.has(plainDirt)) catalog.add(grassBlock);
   for (const key of creativeBlocks) {
     const [id] = blockState(key);
@@ -349,9 +368,51 @@ export function createGame(base, store, geometry, {
   const snapshotCells = () => mechanics.flatMap(module => module.snapshot?.() ?? []);
   // A recovered save may have a different history, even at the same revision.
   const snapshotEpoch = randomUUID();
+  const releaseHoppers = new Map(savedEdits.filter(cell=>blockState(cell)[0]===releaseBlock.hopper)
+    .map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
+  const saplingDelay=180_000;
+  const releaseSaplings=new Map(savedEdits.filter(cell=>releaseSapling(cell)!==undefined)
+    .map(({x,y,z})=>[cellAddress(x,y,z),{x,y,z,at:clock()+saplingDelay}]));
+  let nextSaplingCheck=clock();
+  const releaseSandPositions=new Map(savedEdits.filter(cell=>blockState(cell)[0]===releaseBlock.redSand)
+    .map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
+  const settlingSand=new Set(releaseSandPositions.keys());
+  let releaseSandTick=settlingSand.size?clock()+100:Infinity;
+  const daylightPoints = new Map(savedEdits.filter(cell=>blockState(cell)[0]===releaseBlock.daylight)
+    .map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
+  const originalWeightedPlates=[...(base.catalog??[])].some(cell=>weightedPlate(blockState(cell)[0]));
+  const placedWeightedPlates=new Set(savedEdits.filter(cell=>weightedPlate(blockState(cell)[0]))
+    .map(({x,y,z})=>cellAddress(x,y,z)));
+  const trappedViewers=new Map(), stoppedViewers=new Set();
+  const staleTraps=new Map(savedEdits.filter(cell=>blockState(cell)[0]===146&&
+    (cell.object?.data?.TrappedPower||cell.object?.data?.open)).map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
   let mechanicCells = new Map();
-  function refreshMechanicCells() {
+  let furnaces;
+  function refreshMechanicCells(changes=[]) {
     mechanicCells = new Map(snapshotCells().map(cell => [cellAddress(cell.x, cell.y, cell.z), cell]));
+    furnaces?.track(changes);
+    for (const cell of changes) {
+      const {x,y,z}=cell,key=cellAddress(x,y,z);
+      if (releaseSapling(cell)===undefined) releaseSaplings.delete(key);
+      else if (!releaseSaplings.has(key)) releaseSaplings.set(key,{x,y,z,at:clock()+saplingDelay});
+      const [id]=blockState(cell);
+      if (id===releaseBlock.hopper) releaseHoppers.set(key,[x,y,z]);
+      else releaseHoppers.delete(key);
+      if (id===releaseBlock.daylight) daylightPoints.set(key,[x,y,z]);
+      else daylightPoints.delete(key);
+      if (weightedPlate(id)) placedWeightedPlates.add(key);
+      else placedWeightedPlates.delete(key);
+      if (id===releaseBlock.redSand) {
+        releaseSandPositions.set(key,[x,y,z]);
+        settlingSand.add(key);
+      } else {
+        releaseSandPositions.delete(key);
+        settlingSand.delete(key);
+      }
+      const above=cellAddress(x,y+1,z);
+      if (releaseSandPositions.has(above)) settlingSand.add(above);
+    }
+    if (settlingSand.size && !Number.isFinite(releaseSandTick)) releaseSandTick=clock()+100;
   }
   refreshMechanicCells();
 
@@ -373,6 +434,19 @@ export function createGame(base, store, geometry, {
   function cellView(current) {
     const {cell, object, voxels, fluid} = current;
     return {key: cell, object, parts: current.parts ?? base.manifest.compositions?.[cell]?.parts, voxels, fluid};
+  }
+
+  const actionAudit=createWorldActionAudit({audit:store.audit,baseHash:base.hash,ownerAt:store.getEditOwner,
+    actorName:store.auditPlayerName,nameFor:auditItemName,read(x,y,z) {
+      const current=getCurrent(x,y,z);
+      return {...current,parts:cellView(current).parts};
+    }});
+  let auditAction;
+
+  function writePlayerEdit(change,...values) {
+    auditAction?.beforeWrite(change);
+    furnaces?.beforeWrite(change);
+    store.writeEdit(change,...values);
   }
 
   function publicChange(change, object = change.object) {
@@ -450,10 +524,13 @@ export function createGame(base, store, geometry, {
     body:player=>({id:player,...playerAt(player),...bodyFor(player)}),visible:physical.visiblePoint,
     canUse:checkHeldAction,damage:damagePlayer,changed:survivalChanged});
   const containers=createContainers({store,inventory,getCell:getCurrent,getOriginalCell:base.getCell,creativeBlocks,creativeItems});
+  furnaces=createFurnaces({store,containers,clock});
+  furnaces.track(savedEdits);
   const bags=createBags({inventory,creativeBlocks,creativeItems});
   const drops = createDroppedItems({base, store, clock, collides:physical.collides, visible:physical.visiblePoint,
     liquidAt:(x,y,z)=>fluidAt(cellAt,x,y,z,models),
     currentAt:(x,y,z,kind)=>fluidCurrent(cellAt,x,y,z,kind)});
+  const releaseStorage=createReleaseStorage({containers,drops,clock});
   const fluids = createFluidSimulation({read:getCurrent, clock, model:models, shape:geometry.shapeFor,
     collision:geometry.collisionFor ?? geometry.shapeFor,
     topSupports:(x,y,z)=>faceSupports(x,y,z,1,.35),
@@ -823,6 +900,56 @@ export function createGame(base, store, geometry, {
     return active;
   }
 
+  function trappedMembers(cell) {
+    const members=[cell];
+    const other=bedDirections.map(([dx,dz])=>getCurrent(cell.x+dx,cell.y,cell.z+dz))
+      .find(candidate=>blockState(candidate)[0]===146);
+    if (other) members.push(other);
+    return new Map(members.map(({x,y,z})=>[cellAddress(x,y,z),[x,y,z]]));
+  }
+
+  function trappedViewChanges(changed,subjects,viewerChanges) {
+    const edits=new Map(changed.map(cell=>[cellAddress(cell.x,cell.y,cell.z),cell]));
+    const viewers=new Map([...trappedViewers,...viewerChanges]);
+    for (const [key,coordinates] of subjects) {
+      const cell=edits.get(key)??getCurrent(...coordinates);
+      if (blockState(cell)[0]!==146) continue;
+      const power=Math.min(15,[...viewers.values()].filter(view=>view?.members.has(key)).length);
+      const open=power>0;
+      const object=cell.object??{type:'Chest',position:coordinates,key:`tile:${coordinates.join(':')}`};
+      if ((object.data?.TrappedPower??0)===power&&Boolean(object.data?.open)===open) continue;
+      edits.set(key,{...cell,object:{...object,data:{...object.data,open,TrappedPower:power}}});
+    }
+    return [...edits.values()];
+  }
+
+  function containerPlan(player,input,cell,plan,transport) {
+    const opening=input.type==='container_open', closing=input.type==='container_close';
+    if (!opening&&!closing) return plan;
+    const previous=trappedViewers.get(player), isTrap=blockState(cell)[0]===146;
+    const key=cellAddress(cell.x,cell.y,cell.z);
+    const changesViewer=opening||previous?.members.has(key);
+    if (!isTrap&&(!previous||!changesViewer)) return plan;
+    const members=isTrap?trappedMembers(cell):new Map();
+    const next=opening&&isTrap?{members,since:clock(),point:[cell.x,cell.y,cell.z]}:undefined;
+    const viewerChanges=new Map();
+    if (changesViewer) {
+      transport.trappedView={next};
+      viewerChanges.set(player,next);
+    }
+    const subjects=new Map([...(changesViewer?(previous?.members??[]):[]),...members]);
+    const cells=trappedViewChanges(plan.cells,subjects,viewerChanges);
+    // Closing a shared lid while another player reads it does not play the close sound.
+    const stillOpen=closing&&cells.some(changed=>cellAddress(changed.x,changed.y,changed.z)===key&&changed.object?.data?.open);
+    return {...plan,cells,effects:stillOpen?[]:plan.effects};
+  }
+
+  function writeContainerPlan(player,plan) {
+    const controls=plan.cells.length&&mechanics.find(module=>module.prepareInventoryChange);
+    const circuit=controls&&controls.prepareInventoryChange(moduleContext(controls,player,{changed:plan.cells,effects:plan.effects}));
+    return writePlan(controls||{},circuit||plan);
+  }
+
   function playerOverlaps(x, y, z, key, activePlayer, plannedNeighbor) {
     return activePositions(activePlayer).some(position => physical.overlaps(position, x, y, z, key, plannedNeighbor));
   }
@@ -837,12 +964,17 @@ export function createGame(base, store, geometry, {
       now: clock(),
       playerPosition: position,
       activePositions: active,
+      daylight:daylight?.(),daylightPoints,
+      weightedPlatesPresent:originalWeightedPlates||placedWeightedPlates.size>0,
+      plateEntities:()=>[...drops.plateEntities(),...(npcPlateEntities?.()??[]),
+        ...[...carts.snapshot(),...boats.snapshot()].map(({position:[x,y,z]})=>({x,y,z,body:{halfWidth:.49,height:.55}}))],
       getCell: getCurrent,
+      runDropper:releaseStorage.dropper,
       readState: (owner, key) => store.getState(module.id, owner, key),
       ownerAt: ({x,y,z,moveOwner}) => moveOwner ?? store.getEditOwner(x,y,z),
       pistonDestination: ({x,y,z}) => base.inBounds(x,y,z) && !reserved(x,y,z) &&
         !spawnProtected(x,y,z) && !seatsAt(x,y,z) && !frames.hasMountAt(x,y,z) && !getCurrent(x,y,z).fluid,
-      pistonMovable: cell => !cell.fluid && !reserved(cell.x,cell.y,cell.z) && !spawnProtected(cell.x,cell.y,cell.z) &&
+      pistonMovable: cell => cell.cell!==mailboxKey && !cell.fluid && !reserved(cell.x,cell.y,cell.z) && !spawnProtected(cell.x,cell.y,cell.z) &&
         !seatsAt(cell.x,cell.y,cell.z) && !frames.hasMountAt(cell.x,cell.y,cell.z) &&
         (allowRemoval || cell.moveOwner || store.getEditOwner(cell.x,cell.y,cell.z)) &&
         geometry.collisionFor(cellView(cell)).some(box => box.solid !== false),
@@ -852,10 +984,11 @@ export function createGame(base, store, geometry, {
   }
 
   function writePlan(module, plan, placement) {
-    const cells=withLogGround(plan.cells ?? []);
+    const planned=plan.cells ?? [];
+    const cells=withLogGround(planned);
     const revision = cells.length ? store.nextRevision() : store.worldRevision();
     const changes = [];
-    for (const {moveOwner,preserveParts,...cell} of cells) {
+    for (const [index,{moveOwner,preserveParts,...cell}] of cells.entries()) {
       const { x, y, z } = cell;
       const reservedCell = module.reserved?.(x, y, z);
       const previous = reservedCell ? null : store.getEdit(x,y,z);
@@ -866,6 +999,8 @@ export function createGame(base, store, geometry, {
       const placed = change.cell !== null && (placement?.key === cellAddress(x, y, z) ||
         placement?.keys?.has(cellAddress(x, y, z)));
       const owner = moveOwner ?? (placed ? placement.player : null);
+      if (index<planned.length) auditAction?.beforeWrite(change);
+      furnaces.beforeWrite(change,placed && isFurnace(change));
       store.writeEdit(change, originalAt(x, y, z), owner, keepLiquid || preserveParts ? store.getMicroParts(x,y,z) : null);
     }
     for (const entry of plan.state ?? []) {
@@ -879,11 +1014,12 @@ export function createGame(base, store, geometry, {
     };
   }
 
-  function checkAdjacentCollisions(player, {x, y, z}, next) {
+  function checkAdjacentCollisions(player, {x, y, z}, next, scheduled) {
     if (!geometry.neighborCollisionShapeDependsOn) return;
     const active = activePositions(player);
     for (const [dx, dy, dz] of faceOffsets) {
       const [ax, ay, az] = [x + dx, y + dy, z + dz];
+      if (scheduled?.get(cellAddress(ax,ay,az))?.cell===null) continue;
       const adjacent = cellView(getCurrent(ax, ay, az));
       if (!geometry.neighborCollisionShapeDependsOn(adjacent)) continue;
       const plannedNeighbor = (nx, ny, nz) => dx + nx === 0 && dy + ny === 0 && dz + nz === 0 ? next : undefined;
@@ -899,9 +1035,10 @@ export function createGame(base, store, geometry, {
     const change = { x, y, z, cell, object, ...(fluid && {fluid}) };
     const replaced = companion ? [change, companion] : [change];
     const changed = [...replaced, ...adjusted];
+    const scheduled = changed.length>1 ? new Map(changed.map(item=>[cellAddress(item.x,item.y,item.z),item])) : undefined;
     for (const item of changed) {
       checkAdjacentCollisions(player, item, {key:item.cell ?? 'air', object:item.object,
-        parts:base.manifest.compositions?.[item.cell]?.parts});
+        parts:base.manifest.compositions?.[item.cell]?.parts},scheduled);
     }
     const placement = cell === null ? undefined : {keys:new Set(replaced.map(item => cellAddress(item.x, item.y, item.z))), player};
     const effects = cell === null ? [breakEffect(previous), ...(companion ? [breakEffect(getCurrent(companion.x,companion.y,companion.z))] : [])] :
@@ -930,11 +1067,21 @@ export function createGame(base, store, geometry, {
       const levels=[y,y+1];
       return {
         door:levels.some(ay=>blockState(getCurrent(ax,ay,az))[0]===id),
-        solid:levels.filter(ay=>faceSupports(ax,ay,az,0,.01)&&faceSupports(ax,ay,az,1,.01)).length,
+        solid:levels.filter(ay=>solidDoorSurface(ax,ay,az,true)).length,
       };
     };
-    const left=side(x+dx,z+dz), right=side(x-dx,z-dz);
+    const left=side(x-dx,z-dz), right=side(x+dx,z+dz);
     return Number(left.door&&!right.door || right.solid>left.solid);
+  }
+
+  function solidDoorSurface(x,y,z,fullCube=false) {
+    const current=getCurrent(x,y,z);
+    if (blockState(current)[0]===96) return false;
+    const neighbors=(dx,dy,dz)=>cellView(getCurrent(x+dx,y+dy,z+dz));
+    const boxes=geometry.shapeFor(cellView(current),neighbors);
+    if (fullCube && boxes.length!==1) return false;
+    return boxes.some(box=>box.mode==='opaque' && box.solid && box.y1===1 &&
+      box.x0===0 && box.x1===1 && box.z0===0 && box.z1===1 && (!fullCube || box.y0===0));
   }
 
   function creativePlacement(input, current, player) {
@@ -943,7 +1090,11 @@ export function createGame(base, store, geometry, {
     if (!pairedBlocks.has(id)) return {cell:geometry.isSofa?.(input.cell)?input.cell:
       orientModBlock(input.cell,input,current,models)??orientPlacedBlock(input.cell,input,current)};
     const isBed = id === 26;
-    const orientation = input.yaw === undefined ? meta&3 : isBed ? (2-placementHeading(input.yaw))&3 : (1-placementHeading(input.yaw))&3;
+    const orientation = input.yaw === undefined ? meta&3 : isBed ? (2-placementHeading(input.yaw))&3 : doorOrientation(input.yaw);
+    if (!isBed) {
+      if (input.against && placementFace(current,input.against)!==1) throw new RequestError(409,'invalid_mount_face');
+      if (!solidDoorSurface(x,y-1,z)) throw new RequestError(409,'missing_support');
+    }
     const [dx, dz] = bedDirections[orientation];
     const second = {x:x + (isBed ? dx : 0), y:y + (isBed ? 0 : 1), z:z + (isBed ? dz : 0)};
     if (!base.inBounds(second.x, second.y, second.z) || reserved(second.x, second.y, second.z) ||
@@ -951,9 +1102,10 @@ export function createGame(base, store, geometry, {
         !allowRemoval && base.getCell(second.x, second.y, second.z).key !== 'air') {
       throw new RequestError(403, 'protected_cell');
     }
-    if (getCurrent(second.x, second.y, second.z).cell !== null) throw new RequestError(409, 'occupied');
-    const cell = blockKey(id, isBed ? orientation : orientation | (meta & 4));
-    const hinge=isBed?0:input.yaw===undefined?(meta&8?meta&1:0):doorHinge(id,current,dx,dz);
+    const secondCell=getCurrent(second.x,second.y,second.z);
+    if (isBed ? secondCell.cell!==null : !doorClearance(secondCell)) throw new RequestError(409,'occupied');
+    const cell = blockKey(id,orientation);
+    const hinge = isBed ? 0 : doorHinge(id,current,dx,dz);
     const other = blockKey(id,8|(isBed?orientation:hinge));
     const atOther = (ax, ay, az) => x + ax === second.x && y + ay === second.y && z + az === second.z ? other : undefined;
     const atOrigin = (ax, ay, az) => second.x + ax === x && second.y + ay === y && second.z + az === z ? cell : undefined;
@@ -964,12 +1116,12 @@ export function createGame(base, store, geometry, {
 
   function joinChest(current,cell) {
     const [id,meta]=blockState(cell);
-    if (id!==54) return {cell,adjusted:[]};
+    if (id!==54 && id!==releaseBlock.trappedChest) return {cell,adjusted:[]};
     const {x,y,z}=current;
-    const adjacent=bedDirections.map(([dx,dz])=>getCurrent(x+dx,y,z+dz)).filter(near=>blockState(near)[0]===54);
+    const adjacent=bedDirections.map(([dx,dz])=>getCurrent(x+dx,y,z+dz)).filter(near=>blockState(near)[0]===id);
     if (!adjacent.length) return {cell,adjusted:[]};
     const [partner]=adjacent;
-    if (adjacent.length>1 || bedDirections.some(([dx,dz])=>blockState(getCurrent(partner.x+dx,y,partner.z+dz))[0]===54)) {
+    if (adjacent.length>1 || bedDirections.some(([dx,dz])=>blockState(getCurrent(partner.x+dx,y,partner.z+dz))[0]===id)) {
       throw new RequestError(409,'chest_already_joined');
     }
     if (reserved(partner.x,y,partner.z) || spawnProtected(partner.x,y,partner.z) ||
@@ -992,7 +1144,8 @@ export function createGame(base, store, geometry, {
     }
     const button = Boolean(buttonDuration(id));
     const repeater = id === 93 || id === 94;
-    const floor = repeater || pressurePlate(id) || id === 55;
+    const comparator=id===149||id===150;
+    const floor = repeater || comparator || pressurePlate(id) || id === 55;
     if (!floor && !button && id !== 69) return null;
     const face=placementFace(input,input.against);
     if (face < 0 || floor && face !== 1 || button && face < 2) {
@@ -1002,6 +1155,7 @@ export function createGame(base, store, geometry, {
     if (!faceSupports(x,y,z,face,.35)) throw new RequestError(409,'invalid_control_face');
     const heading = input.yaw === undefined ? meta & 3 : -Math.round(input.yaw * 2 / Math.PI) & 3;
     if (repeater) return blockKey(93,heading | (meta & 12));
+    if (comparator) return blockKey(149,heading);
     if (floor) return blockKey(id,0);
     if (id === 69 && face <= 1) return blockKey(id,face ? 5 + (heading & 1) : (heading & 1) * 7);
     return blockKey(id,mountingMeta[face]);
@@ -1090,10 +1244,13 @@ export function createGame(base, store, geometry, {
     const [id, meta] = blockState(current);
     let mate;
     if (id === 26) mate = bedMate(current, current, getCurrent);
-    else if (id === 64 || id === 71) {
-      const other = getCurrent(x, y + (meta & 8 ? -1 : 1), z);
-      const [otherId, otherMeta] = blockState(other);
-      if (id === otherId && Boolean(meta & 8) !== Boolean(otherMeta & 8)) mate = other;
+    else if (isDoor(id)) {
+      const pair = doorPair(current,getCurrent);
+      mate = pair && (meta & 8 ? pair.lower : pair.upper);
+    } else if (id===releaseBlock.tallPlant) {
+      const peer=getCurrent(x,y+(meta&8?-1:1),z);
+      const [peerId,peerMeta]=blockState(peer);
+      if (peerId===id && Boolean(peerMeta&8)!==Boolean(meta&8)) mate=peer;
     } else if (id === 34 && allowRemoval) {
       const side = signalSides[meta & 7];
       if (side) {
@@ -1103,11 +1260,98 @@ export function createGame(base, store, geometry, {
     }
     if (!mate || reserved(mate.x,mate.y,mate.z)) return undefined;
     const mateOwner = store.getEditOwner(mate.x, mate.y, mate.z);
-    if (allowRemoval ? id !== 34 && mateOwner !== store.getEditOwner(x,y,z) :
+    if (allowRemoval ? id !== 34 && !isDoor(id) && mateOwner !== store.getEditOwner(x,y,z) :
         !mateOwner || base.getCell(mate.x, mate.y, mate.z).key !== 'air') return undefined;
     if (seatsAt(mate.x, mate.y, mate.z)) throw new RequestError(409, 'seat_taken');
     if (mate.fluid) throw new RequestError(409, 'drain_liquid_first');
     return {x:mate.x, y:mate.y, z:mate.z, cell:null, object:null};
+  }
+
+  function releasePlantFloor(x,y,z) {
+    return [2,3,60,releaseBlock.dirt].includes(blockState(getCurrent(x,y-1,z))[0]);
+  }
+
+  function releaseGrowth(current,player) {
+    const active=activePositions(player);
+    return releaseTree(current,{read:getCurrent,
+      hasSoil:(x,y,z)=>[2,3,releaseBlock.dirt].includes(blockState(getCurrent(x,y-1,z))[0]),
+      canWrite({x,y,z,cell},root) {
+        if (!base.inBounds(x,y,z) || base.hasPlayableChunk && !base.hasPlayableChunk(x>>4,z>>4) ||
+            reserved(x,y,z) || spawnProtected(x,y,z) || seatsAt(x,y,z) || frames.hasMountAt(x,y,z) ||
+            !allowRemoval && (base.getCell(x,y,z).key!=='air' || root && !store.getEditOwner(x,y,z))) return false;
+        const existing=getCurrent(x,y,z);
+        return (root || existing.cell===null) && !existing.object && !existing.fluid && !existing.voxels &&
+          !existing.parts?.length && !active.some(position=>physical.overlaps(position,x,y,z,cell));
+      }});
+  }
+
+  function treeGrowthPlan(current,player) {
+    const {cells,ownerAt,error}=releaseGrowth(current,player);
+    if (error) return {error};
+    const owner=player ?? store.getEditOwner(...ownerAt);
+    return {cells:cells.map(cell=>({...cell,moveOwner:owner})),effects:[]};
+  }
+
+  function naturalReleaseGrowth(candidate) {
+    if (!candidate) return null;
+    const {x,y,z}=candidate;
+    for (let level=y+1;level<=maxY;level++) if (getCurrent(x,level,z).cell!==null) return null;
+    const plan=treeGrowthPlan(getCurrent(x,y,z));
+    return plan.error ? null : plan;
+  }
+
+  function placeTallPlant(player,current,meta) {
+    const {x,y,z}=current, upper=getCurrent(x,y+1,z);
+    if (!releasePlantFloor(x,y,z)) throw new RequestError(409,'missing_support');
+    if (!base.inBounds(x,y+1,z) || reserved(x,y+1,z) || spawnProtected(x,y+1,z) ||
+        !allowRemoval && base.getCell(x,y+1,z).key!=='air') throw new RequestError(403,'protected_cell');
+    if (upper.cell!==null) throw new RequestError(409,'occupied');
+    return writeCell(player,current,blockKey(releaseBlock.tallPlant,meta&7),null,
+      {x,y:y+1,z,cell:blockKey(releaseBlock.tallPlant,8),object:null});
+  }
+
+  function doorOnSupport({x,y,z}) {
+    const lower=getCurrent(x,y+1,z);
+    const [id,meta]=blockState(lower);
+    if (!isDoor(id) || meta & 8 || !solidDoorSurface(x,y,z) || reserved(x,y+1,z) || seatsAt(x,y+1,z) ||
+        !allowRemoval && (!store.getEditOwner(x,y+1,z) || base.getCell(x,y+1,z).key!=='air')) return [];
+    const upper=doorPair(lower,getCurrent)?.upper;
+    if (!upper) return [lower];
+    if (reserved(x,y+2,z) || seatsAt(x,y+2,z) ||
+        !allowRemoval && (!store.getEditOwner(x,y+2,z) || base.getCell(x,y+2,z).key!=='air')) return [];
+    return [lower,upper];
+  }
+
+  function settleReleaseSand(now) {
+    if (now<releaseSandTick) return null;
+    releaseSandTick=Infinity;
+    const pending=[...settlingSand].map(key=>releaseSandPositions.get(key)).filter(Boolean)
+      .sort((a,b)=>a[1]-b[1]);
+    settlingSand.clear();
+    const changes=new Map();
+    const read=(x,y,z)=>changes.get(cellAddress(x,y,z))??getCurrent(x,y,z);
+    for (const [x,y,z] of pending) {
+      const source=read(x,y,z);
+      if (blockState(source)[0]!==releaseBlock.redSand) continue;
+      let destination=y;
+      while (base.inBounds(x,destination-1,z)) {
+        const height=destination-1, below=read(x,height,z);
+        if (reserved(x,height,z) || spawnProtected(x,height,z) || seatsAt(x,height,z) ||
+            !allowRemoval && base.getCell(x,height,z).key!=='air' ||
+            below.cell!==null && ![8,9,10,11,51].includes(blockState(below)[0])) break;
+        destination=height;
+      }
+      if (destination===y) continue;
+      if (playerOverlaps(x,destination,z,source.cell)) {
+        settlingSand.add(cellAddress(x,y,z));
+        releaseSandTick=now+100;
+        continue;
+      }
+      changes.set(cellAddress(x,y,z),{x,y,z,cell:source.fluid?liquidCell(source.fluid):null,object:null});
+      changes.set(cellAddress(x,destination,z),{x,y:destination,z,cell:source.cell,object:null,
+        moveOwner:store.getEditOwner(x,y,z)});
+    }
+    return changes.size ? {cells:[...changes.values()],effects:[]} : null;
   }
 
   function breakEffect({x,y,z,cell}, material, voxelMaterial, boxes) {
@@ -1124,7 +1368,7 @@ export function createGame(base, store, geometry, {
     const change = {x, y, z, cell, object:restored?.object ?? null, revision,
       ...(parts.length || !voxels ? {parts} : {}), ...(voxels && {voxels})};
     const owner = voxels ? store.getEditOwner(x, y, z) : null;
-    store.writeEdit(change, originalAt(x, y, z), owner, parts.length || !voxels ? ownedParts : null);
+    writePlayerEdit(change, originalAt(x, y, z), owner, parts.length || !voxels ? ownedParts : null);
     const effects = placed ? [{type:'sound', sound:'block.place', cell, position:[x,y,z], material:placed.material}] : removed;
     return {worldRevision: revision, changes: [publicChange(change)], effects};
   }
@@ -1251,7 +1495,7 @@ export function createGame(base, store, geometry, {
       if (!voxels) return writeMicroParts(current, owned, null, null,effects);
       const revision = store.nextRevision();
       const combined = {...change, parts, revision};
-      store.writeEdit(combined, originalAt(x, y, z), owner, owned);
+      writePlayerEdit(combined, originalAt(x, y, z), owner, owned);
       return {worldRevision: revision, changes: [combined], effects};
     }
     // Re-evaluate neighbours if chiselling converts an ordinary solid block.
@@ -1369,7 +1613,7 @@ export function createGame(base, store, geometry, {
     delete change.fluid;
     if (fluid) change.fluid = fluid;
     // Keep the drained revision tied to its original host during a later map rebase.
-    store.writeEdit({...change, fluid:fluid ?? 'dry'}, originalAt(x, y, z),
+    writePlayerEdit({...change, fluid:fluid ?? 'dry'}, originalAt(x, y, z),
       store.getEditOwner(x, y, z), store.getMicroParts(x, y, z));
     return {worldRevision:revision, changes:[publicChange(change)], effects:fluid ?
       [{type:'sound', sound:'block.place', cell:liquidCell(fluid), position:[x,y,z]}] : []};
@@ -1455,8 +1699,10 @@ export function createGame(base, store, geometry, {
     const current = getCurrent(x, y, z);
     if (containerActions.has(type)) {
       if (!physical.visible(playerSight(player),x,y,z,input.hit)) throw new RequestError(403,'outside_reach');
-      const plan=containers.prepare(player,current,input);
-      return {...writePlan({},plan),...containers.response(player,input)};
+      const plan=containerPlan(player,input,current,containers.prepare(player,current,input),transport);
+      if (isFurnace(current) && type==='container_open') transport.openedFurnace=current;
+      transport.storageEvents=plan.storageEvents;
+      return {...writeContainerPlan(player,plan),...containers.response(player,input)};
     }
     if (input.expectedRevision !== current.revision) {
       throw new RequestError(409, 'stale_cell', {current:publicChange(current), worldRevision:store.worldRevision()});
@@ -1505,18 +1751,39 @@ export function createGame(base, store, geometry, {
           isMicroblockCell({key: input.cell, parts: base.manifest.compositions?.[input.cell]?.parts}))) {
         throw new RequestError(409, 'part_required');
       }
+      const placeState=blockState(input.cell);
+      const mergedSlab=releaseSlabMerge(...blockState(current),...placeState);
+      if (mergedSlab) {
+        const sameAnchor=input.against && samePoint(current,input.against);
+        const hit=sameAnchor && physical.targetAtHit(playerSight(player),x,y,z,input.hit);
+        const face=hit?.face?.[1]===0?2:Number(hit?.face?.[1]>0);
+        if (sameAnchor ? !hit || !releaseSlabMerge(...blockState(current),...placeState,face) : !placementAnchor(player,input)) {
+          throw new RequestError(403,'outside_reach');
+        }
+        if (current.fluid) throw new RequestError(409,'drain_liquid_first');
+        if (!allowRemoval && !store.getEditOwner(x,y,z)) throw new RequestError(403,'protected_cell');
+        if (playerOverlaps(x,y,z,mergedSlab,player)) throw new RequestError(409,'occupied');
+        return writeCell(player,current,mergedSlab,null);
+      }
       const neighbors = (dx, dy, dz) => cellView(getCurrent(x + dx, y + dy, z + dz));
       const fluid = liquidKind(current.cell);
       const intoLiquid = fluid && current.cell !== FAKE_WATER && (allowRemoval || store.getEditOwner(x, y, z) && base.getCell(x,y,z).key === 'air')
         && canLogLiquid(input.cell, neighbors, models);
-      if (current.cell !== null && !intoLiquid) throw new RequestError(409, 'occupied');
+      const placingDoor=isDoor(blockState(input.cell)[0]);
+      if (current.cell !== null && !intoLiquid && !(placingDoor && !fluid && doorClearance(current))) {
+        throw new RequestError(409,'occupied');
+      }
       if (!allowRemoval && base.getCell(x, y, z).key !== 'air') throw new RequestError(403, 'protected_cell');
       if (intoLiquid ? !physical.targetAtHit(playerSight(player), x, y, z, input.hit, true)
         : !placementAnchor(player, input)) throw new RequestError(403, 'outside_reach');
+      if (placeState[0]===releaseBlock.tallPlant) {
+        if (intoLiquid) throw new RequestError(409,'occupied');
+        return placeTallPlant(player,current,placeState[1]);
+      }
       if (signBlocks.has(blockState(input.cell)[0])) return placeSign(player, current, input);
       const rail = railFor(input.cell);
       if (rail) return placeRail(player, current, input, rail);
-      const interactive=input.creative || input.yaw!==undefined || Boolean(item);
+      const interactive=placingDoor || input.creative || input.yaw!==undefined || Boolean(item);
       const mounting=interactive ? orientedLightPlacement(input.cell,input,current,models) ??
         orientWallAttachment(input.cell,input,current) ?? modWallPlacement(input.cell,input,current,models) : undefined;
       if (mounting?.error) throw new RequestError(409,mounting.error);
@@ -1533,6 +1800,8 @@ export function createGame(base, store, geometry, {
       const chest=joinChest(current,actual.cell);
       actual.cell=chest.cell;
       const [actualId] = blockState(actual.cell);
+      if ([releaseBlock.flower,releaseBlock.sapling].includes(actualId) && !releasePlantFloor(x,y,z) ||
+          actualId===releaseBlock.carpet && getCurrent(x,y-1,z).cell===null) throw new RequestError(409,'missing_support');
       const isGroundSprite = geometry.shapeFor?.(actual.cell,neighbors).some(box=>box.kind === 'cross');
       const plant = plantBlock.ground.includes(actualId) || plantBlock.aquatic.includes(actualId) || isGroundSprite && actualId > 255;
       const floor = faceSupports(x,y-1,z,1,.35);
@@ -1548,7 +1817,10 @@ export function createGame(base, store, geometry, {
       const copied=input.creative?null:clipboardFor(player,input.cell);
       const position=[x,y,z];
       let copiedObject=copied?.cell===input.cell?withoutContainerContents(actual.cell,copied.object):null;
-      if (!copiedObject && (input.creative || item || oriented)) copiedObject=newCreativeObject(actual.cell,position,input,item);
+      if (actual.cell===mailboxKey || !copiedObject &&
+          (input.creative || item || oriented || [releaseBlock.hopper,releaseBlock.dropper,releaseBlock.trappedChest].includes(actualId))) {
+        copiedObject=newCreativeObject(actual.cell,position,input,item);
+      }
       if (actualId===768 && mounting?.mountFace!==undefined && copiedObject) {
         copiedObject={...copiedObject,data:{...copiedObject.data,rot:mounting.mountFace^1}};
       }
@@ -1566,6 +1838,9 @@ export function createGame(base, store, geometry, {
     }
 
     if (type === 'remove' && reserved(x, y, z)) throw new RequestError(403, 'protected_cell');
+    if (type === 'remove' && current.cell===mailboxKey && store.getEditOwner(x,y,z)!==player) {
+      throw new RequestError(403,'mailbox_owner_required');
+    }
     if (type === 'remove' && !allowRemoval && blockState(current)[0] === 34) throw new RequestError(403,'protected_cell');
     if (type === 'remove' && seatsAt(x, y, z)) throw new RequestError(409, 'seat_taken');
     if (current.cell === null) throw new RequestError(409, 'empty_cell');
@@ -1589,6 +1864,12 @@ export function createGame(base, store, geometry, {
       return writePlan({}, {cells:[change]});
     }
     if (type === 'interact') {
+      if (!input.sneaking && releaseSapling(current)!==undefined && inventory.selected(player)?.key===boneMeal) {
+        const plan=treeGrowthPlan(current,player);
+        if (plan.error) throw new RequestError(409,plan.error);
+        const result=writePlan({},plan);
+        return creativeMode(player) ? result : {...result,inventory:inventory.take(player,{count:1}).inventory};
+      }
       const decoration=interactDecoration(player,current,input,transport);
       if (decoration) return decoration;
       for (const module of mechanics) {
@@ -1605,18 +1886,27 @@ export function createGame(base, store, geometry, {
       store.putClipboard(player, { cell: current.cell, object });
       return { worldRevision: store.worldRevision(), changes: [], effects: [], cell: current.cell };
     }
+    if (hasMailboxMail(current)) throw new RequestError(409,'mailbox_not_empty');
     const storedStacks = [...containers.contents(player,current),...[decorationContents(current)].filter(Boolean)];
     if (type === 'remove' && current.fluid) {
-      const replacement = writeCell(player,current,liquidCell(current.fluid),null);
+      const mate=isDoor(blockState(current)[0]) ? breakCompanion(current) : undefined;
+      const effects=[breakEffect(current)];
+      if (mate) effects.push(breakEffect(getCurrent(mate.x,mate.y,mate.z)));
+      const replacement = writeCell(player,current,liquidCell(current.fluid),null,mate);
       transport.containerDrops = drops.prepareScatter(storedStacks,[x,y,z]);
-      return {...replacement,effects:[breakEffect(current)]};
+      const remaining=mate && frames.removeSupportedMany([current,mate]);
+      return {...replacement,effects,...(remaining!==undefined && {frames:remaining})};
     }
     const adjusted = railFor(current) ? updateRailNeighbors(current, null) : [];
     const mate = breakCompanion(current);
-    const result = writeCell(player,current,null,null,mate,adjusted);
-    transport.containerDrops = drops.prepareScatter(storedStacks,[x,y,z]);
-    const existing = frames.removeSupported(x,y,z);
-    const remaining = (mate && frames.removeSupported(mate.x,mate.y,mate.z)) ?? existing;
+    const fallenDoor=doorOnSupport(current);
+    const result = writeCell(player,current,null,null,mate,[...adjusted,...fallenDoor.map(({x,y,z,fluid})=>
+      ({x,y,z,cell:fluid ? liquidCell(fluid) : null,object:null}))]);
+    result.effects.push(...fallenDoor.map(cell=>breakEffect(cell)));
+    const doorDrops=fallenDoor.length && survival?.enabled && survival.isGame(player)
+      ? drops.prepareScatter([doorItem(blockState(fallenDoor[0])[0])],[x,y+1,z]) : [];
+    transport.containerDrops = [...drops.prepareScatter(storedStacks,[x,y,z]),...doorDrops];
+    const remaining = frames.removeSupportedMany([current,...(mate?[mate]:[]),...fallenDoor]);
     return remaining === undefined ? result : {...result,frames:remaining};
   }
 
@@ -1638,8 +1928,12 @@ export function createGame(base, store, geometry, {
     let rule;
     if (type==='remove') {
       const current=getCurrent(x,y,z);
-      rule=harvestRule(current,selected,creativeItems.get(selected?.key));
+      const [id,meta]=blockState(current);
+      const source=id===releaseBlock.tallPlant && meta&8 ? getCurrent(x,y-1,z) : current;
+      rule=source!==current&&blockState(source)[0]!==id ? {drops:[]} :
+        harvestRule(source,selected,creativeItems.get(selected?.key));
       if (!rule&&current.cell) throw new RequestError(403,'tool_required');
+      if (rule && isDoor(id) && (meta & 8) && !doorPair(current,getCurrent)) rule={drops:[]};
     }
     if (['remove_voxel','remove_part','remove_microblocks'].includes(type)&&
         classifyTool(selected,creativeItems.get(selected?.key)).tool!=='saw') throw new RequestError(403,'tool_required');
@@ -1676,20 +1970,30 @@ export function createGame(base, store, geometry, {
     }
     const selected=inventory.selected(player);
     const inside=decorationContents(current);
-    const content=id===flowerPot?pottedPlantMeta(selected):jarInsert(selected);
+    const newPlant=id===flowerPot?releasePottedPlantKey(selected?.cell??selected?.key):null;
+    const content=id===flowerPot?(newPlant??pottedPlantMeta(selected)):jarInsert(selected);
     if (selected && (!content || inside)) throw new RequestError(409,inside?'decoration_occupied':'invalid_decoration');
     if (!selected && !inside) throw new RequestError(409,'no_interaction');
-    const cell=id===flowerPot?blockKey(id,content||0):current.cell;
-    const object=id===glassJar ? {type:'FireflyJar',key:`tile:${x}:${y}:${z}`,position:[x,y,z],
+    const cell=id===flowerPot?blockKey(id,newPlant?0:content||0):current.cell;
+    let object=id===glassJar ? {type:'FireflyJar',key:`tile:${x}:${y}:${z}`,position:[x,y,z],
       data:{jarContent:content??'empty'}} : current.object;
+    if (id===flowerPot && (newPlant || Object.hasOwn(object?.data??{},'pottedPlant'))) {
+      const data={...object?.data};
+      if (newPlant) data.pottedPlant=newPlant;
+      else delete data.pottedPlant;
+      object={...(object??{type:'FlowerPot',key:`tile:${x}:${y}:${z}`,position:[x,y,z]}),data};
+    }
     const result=writePlan({}, {cells:[{...current,cell,object,moveOwner:store.getEditOwner(x,y,z)}],
       effects:[{type:'sound',sound:'block.place',cell,position:[x,y,z]}]});
+    const {type:container,title:containerName}=auditContainer(current);
+    transport.storageEvents=[{position:[x,y,z],container,containerName,slot:0,
+      kind:content?'deposit':'withdraw',stack:content?itemStackPortion(selected,1):inside}];
     if (content && living) return {...result,inventory:inventory.take(player,{count:1}).inventory};
     if (inside) transport.containerDrops=drops.prepareScatter([inside],[x,y,z]);
     return result;
   }
 
-  function craft(player,id,station,grid) {
+  function craft(player,id,station,grid,options) {
     if (survival?.dead(player)) throw new RequestError(409,'player_dead');
     if (spectators.has(player)) throw new RequestError(403,'spectator_action');
     const native=grid!==undefined;
@@ -1708,7 +2012,7 @@ export function createGame(base, store, geometry, {
     } else if (native?grid.length===9:recipe.station==='workbench') throw new RequestError(409,'workbench_required');
     if (native) {
       chargeAction(player,clock());
-      return store.atomic(()=>craftWorkbenchGrid(player,grid,inventory,creativeItems,matchWorkbench));
+      return store.atomic(()=>craftWorkbenchGrid(player,grid,inventory,creativeItems,matchWorkbench,options));
     }
     return store.atomic(()=>{
       const state=inventory.read(player);
@@ -1838,7 +2142,7 @@ export function createGame(base, store, geometry, {
       throw new RequestError(409,'cannot_till');
     }
     const result=store.atomic(()=>writeCell(player,current,next,null));
-    if (result.changes.length) refreshMechanicCells();
+    if (result.changes.length) refreshMechanicCells(result.changes);
     return result;
   }
 
@@ -1901,20 +2205,31 @@ export function createGame(base, store, geometry, {
       let output;
       // A rejected action can record a receipt, but may never leave partial writes.
       store.db.exec('SAVEPOINT action');
+      auditAction=actionAudit.begin(player,input.type,at);
       try {
         output = survivalAction(player, input, transport);
+        auditAction.finish(transport.storageEvents);
       } catch (error) {
         store.db.exec('ROLLBACK TO action');
         if (!(error instanceof RequestError)) throw error;
         status = error.status;
         output = { error: error.code, ...error.details };
+      } finally {
+        auditAction=undefined;
       }
       store.db.exec('RELEASE action');
       store.putReceipt(player, requestId, encoded, status, output,at);
       return { status, output, replay: false };
     });
     if (!result.replay && result.status === 200) {
-      if (result.output.changes.length) refreshMechanicCells();
+      if (transport.trappedView) {
+        if (transport.trappedView.next) trappedViewers.set(player,transport.trappedView.next);
+        else trappedViewers.delete(player);
+        stoppedViewers.delete(player);
+      }
+      store.audit.maintain();
+      if (result.output.changes.length) refreshMechanicCells(result.output.changes);
+      if (transport.openedFurnace) furnaces.track([transport.openedFurnace]);
       carts.accept(transport.placed,result.output.removedMinecart);
       boats.accept(transport.placedBoat,result.output.removedBoat);
       drops.accept(transport.drop,transport.removedDrop);
@@ -2079,7 +2394,7 @@ export function createGame(base, store, geometry, {
     });
     const effects = results.flatMap(result => result.effects);
     const changes = results.flatMap(result => result.changes);
-    if (changes.length) refreshMechanicCells();
+    if (changes.length) refreshMechanicCells(changes);
     return { position, effects, changes, worldRevision: store.worldRevision() };
   }
 
@@ -2246,6 +2561,15 @@ export function createGame(base, store, geometry, {
       for (const [uid,after] of magicAttempts) if (now>=after) magicAttempts.delete(uid);
       nextReceiptCleanup=now+receiptCleanupInterval;
     }
+    const expiredViewers=new Map(), trappedSources=new Map(staleTraps);
+    for (const [player,view] of trappedViewers) {
+      const position=playerAt(player), seen=positions.get(player)?.seen??view.since;
+      if (!stoppedViewers.has(player)&&!spectators.has(player)&&now-Math.max(seen,view.since)<MAX_ACTIVE_IDLE_MS&&
+          blockState(getCurrent(...view.point))[0]===146&&
+          Math.hypot(position.x-view.point[0]-.5,position.y-view.point[1]-.5,position.z-view.point[2]-.5)<=8) continue;
+      expiredViewers.set(player,undefined);
+      for (const [key,point] of view.members) trappedSources.set(key,point);
+    }
     const plans = mechanics.flatMap(module => {
       const plan = module.prepareTick?.(moduleContext(module, null, {}));
       return plan ? [[module, plan]] : [];
@@ -2255,18 +2579,46 @@ export function createGame(base, store, geometry, {
     const detectors = [...active].filter(([key]) => !occupiedDetectors.has(key))
       .map(([,point]) => ({point,occupied:true}));
     detectors.push(...[...occupiedDetectors].filter(([key]) => !active.has(key)).map(([,point]) => ({point,occupied:false})));
-    if (!plans.length && !detectors.length && !fluids.ready()) return null;
+    let sapling;
+    if (releaseSaplings.size && now>=nextSaplingCheck) {
+      nextSaplingCheck=now+1000;
+      sapling=[...releaseSaplings.values()].find(candidate=>candidate.at<=now);
+    }
+    if (!plans.length && !detectors.length && !trappedSources.size && !fluids.ready() && !releaseStorage.ready(releaseHoppers,now) &&
+        !furnaces.ready(now) && now<releaseSandTick && !sapling) return null;
     let fluidPlan;
+    let hopperPlan;
+    let furnacePlan;
     let results;
     try {
       results = store.atomic(() => {
         const written = plans.map(([module,plan]) => writePlan(module,plan));
+        if (trappedSources.size) {
+          const cells=trappedViewChanges([],trappedSources,expiredViewers);
+          if (cells.length) written.push(writeContainerPlan(null,{cells,effects:[]}));
+        }
         if (detectors.length) {
           for (const module of mechanics) {
             const plan = module.prepareCartChange?.(moduleContext(module,null,{detectors}));
             if (plan) written.push(writePlan(module,plan));
           }
         }
+        hopperPlan=releaseStorage.tick(releaseHoppers,getCurrent,now);
+        if (hopperPlan) {
+          const controls=mechanics.find(module=>module.prepareInventoryChange);
+          const plan=controls?.prepareInventoryChange(moduleContext(controls,null,{changed:hopperPlan.cells}));
+          written.push(writePlan(controls??{},plan??hopperPlan));
+        }
+        furnacePlan=furnaces.tick(getCurrent,now);
+        if (furnacePlan?.cells.length) {
+          const controls=mechanics.find(module=>module.prepareInventoryChange);
+          const plan=controls?.prepareInventoryChange(moduleContext(controls,null,{changed:furnacePlan.cells}));
+          written.push(writePlan(controls??{},plan??furnacePlan));
+        }
+        const sandPlan=settleReleaseSand(now);
+        if (sandPlan) written.push(writePlan({},sandPlan));
+        const tree=naturalReleaseGrowth(sapling);
+        if (tree) written.push(writePlan({},tree));
         fluidPlan = fluids.advance();
         if (fluidPlan) written.push(writePlan({},fluidPlan));
         return written;
@@ -2275,11 +2627,23 @@ export function createGame(base, store, geometry, {
       if (fluidPlan) fluids.retry(fluidPlan);
       throw error;
     }
+    for (const [player] of expiredViewers) {trappedViewers.delete(player);stoppedViewers.delete(player);}
+    staleTraps.clear();
     if (fluidPlan) for (const {at,cell} of fluidPlan.detached) drops.scatter(cell,at);
+    for (const [,plan] of plans) for (const item of plan.spawned??[]) drops.accept(item);
+    if (hopperPlan) for (const [key,item] of hopperPlan.collected) drops.accept(item,item?undefined:key);
     occupiedDetectors = active;
-    if (!results.length) return null;
     const changes = results.flatMap(result => result.changes);
-    if (changes.length) refreshMechanicCells();
+    if (changes.length) refreshMechanicCells(changes);
+    if (sapling) {
+      const key=cellAddress(sapling.x,sapling.y,sapling.z);
+      if (releaseSaplings.get(key)===sapling) {
+        releaseSaplings.delete(key);
+        releaseSaplings.set(key,{...sapling,at:now+30_000});
+      }
+    }
+    if (furnacePlan) furnaces.accept(furnacePlan);
+    if (!results.length) return null;
     return {changes, effects: results.flatMap(result => result.effects), worldRevision: store.worldRevision()};
   }
 
@@ -2396,6 +2760,7 @@ export function createGame(base, store, geometry, {
     setSpectator,
     isSpectator:player=>spectators.has(player),
     advance,
+    releaseTrappedViewer:player=>{if (trappedViewers.has(player)) stoppedViewers.add(player);},
     advanceLava,
     clearLavaContact:player=>lavaDamageAt.delete(player),
     advanceMinecarts,
@@ -2421,19 +2786,24 @@ export function createGame(base, store, geometry, {
           if (seatsAt(x,y,z)) throw new RequestError(409,'seat_taken');
         }
         const result=store.atomic(()=>{
+          const audit=actionAudit.begin(player,'world_edit',clock());
           const revision=cells.length?store.nextRevision():store.worldRevision();
           const changes=withLogGround(cells).map((cell,index)=>{
             const {x,y,z,parts}=cell;
             const edit={...cell,revision};
             const explicit=index<cells.length;
             const owned=parts?.map(part=>({...publicMicroPart(part),owner:player})) ?? null;
+            if (explicit) audit.beforeWrite(edit);
+            furnaces.beforeWrite(edit,explicit);
             store.writeEdit(edit,originalAt(x,y,z),explicit && edit.cell!==null?player:null,owned,!explicit);
             return publicChange(edit);
           });
           const framesView=frames.removeSupportedMany(cells.filter(cell=>cell.cell===null));
+          audit.finish();
           return {worldRevision:revision,changes,effects:[],...(framesView&&{frames:framesView})};
         });
-        if (result.changes.length) refreshMechanicCells();
+        store.audit.maintain();
+        if (result.changes.length) refreshMechanicCells(result.changes);
         return result;
       },
     },

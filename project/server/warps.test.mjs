@@ -27,6 +27,7 @@ test('public warps and removals survive opening the same SQLite save again',()=>
   } finally {
     store.close();
     for (const file of ['state.sqlite','state.sqlite-wal','state.sqlite-shm']) rmSync(join(directory,file),{force:true});
+    rmSync(join(directory,'world-audit'),{recursive:true,force:true});
     rmdirSync(directory);
   }
 });

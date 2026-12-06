@@ -15,6 +15,14 @@ const globalChatPreference = 'honeymoon-chat-global';
 const chatDraftKey = 'honeymoon-chat-draft';
 const chatErrors={
   invalid_admin_command:'Проверь команду и её аргументы',
+  invalid_audit_query:'Введите /history X Y Z или команду для более ранних записей из чата',
+  backup_unavailable:'Для этого мира резервное копирование недоступно',
+  backup_busy:'Сервер уже сохраняет или восстанавливает мир',
+  backup_page:'Такой страницы резервных копий нет',
+  backup_name:'Укажи имя файла из списка /backups',
+  backup_not_found:'Резервная копия не найдена',
+  backup_invalid:'Не удалось проверить резервную копию',
+  backup_world_mismatch:'Копия сделана для другой версии исходной карты',
   player_missing:'Игрок не найден',
   player_ambiguous:'Имя неоднозначно. Уточни ник или имя профиля.',
   not_online:'Игрок сейчас вне игры',
@@ -281,6 +289,36 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
     scheduleChatExpiry(now);
   }
 
+  function showCommandLines(lines) {
+    const now=chatTime();
+    pruneChat(now);
+    for (const line of lines) {
+      const {text,title}=typeof line==='string' ? {text:line} : line;
+      const row=document.createElement('li');
+      row.className='chat-status';
+      row.dataset.expiresAt=now+CHAT_RETENTION_MS;
+      row.textContent=text;
+      if (title) row.title=title;
+      log.append(row);
+    }
+    log.scrollTop=log.scrollHeight;
+    scheduleChatExpiry(now);
+  }
+
+  function showCellHistory({position,entries,nextBefore}) {
+    const [x,y,z]=position;
+    const actions={place:'поставил(а)',break:'сломал(а)',deposit:'положил(а)',withdraw:'забрал(а)'};
+    const lines=[`История блока ${x} ${y} ${z}${entries.length?'':' · Записей нет'}`];
+    for (const {at,player,kind,item,container} of entries) {
+      const timestamp=new Date(at).toLocaleString('ru-RU');
+      const storage=container ? ` · ${container.name} #${container.id.slice(0,8)}` : '';
+      lines.push({text:`${timestamp} · ${player.name} ${actions[kind]} ${item.name} ×${item.count}${storage}`,
+        title:`${player.uid} · ${item.key}${container ? ' · '+container.id : ''}`});
+    }
+    if (nextBefore) lines.push(`Более ранние записи · /history ${x} ${y} ${z} ${nextBefore}`);
+    showCommandLines(lines);
+  }
+
   function close(continuePlaying = true) {
     if (!panel) return;
     const previous = panel, returnToPause = openedFromPause;
@@ -406,6 +444,8 @@ export function createSocialHud({post,notice,pause,resume,teleport,teleportPlaye
         finishSend(sentText);
         if (message.command) {
           if (message.feedback) notice(message.feedback);
+          if (message.command==='history' && message.result) showCellHistory(message.result);
+          if (Array.isArray(message.lines)) showCommandLines(message.lines);
           try {await commandResult(message);}
           catch {notice('Не удалось применить ответ сервера');}
         } else receiveChat(message);

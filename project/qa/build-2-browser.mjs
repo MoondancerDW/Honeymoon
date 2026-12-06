@@ -190,7 +190,11 @@ try {
     await page.keyboard.press('KeyE');
     await page.locator('#craft-menu[open]').waitFor({state:'visible'});
     assert.equal(await page.locator('#craft-title').innerText(),'Верстак');
-    const crafted=await playerResponse('craft',input=>input?.recipe==='chest',()=>click('#craft-list [data-recipe="chest"]'));
+    await click('#craft-tab-recipes');
+    await click('[data-craft-category="quick"]');
+    await page.getByRole('searchbox',{name:'Поиск рецептов'}).fill('54:0');
+    await click('[data-craft-recipe-output="legacy:54:0"]');
+    const crafted=await playerResponse('craft',input=>input?.recipe==='chest',()=>click('#craft-recipe-make'));
     assert.equal(crafted.inventory.slots.find(stack=>stack?.key.startsWith('legacy:54:'))?.count,1);
     assert.equal(crafted.inventory.slots.filter(stack=>stack?.key==='legacy:5:0').reduce((n,item)=>n+item.count,0),20);
     await page.waitForFunction(()=>document.getElementById('craft-error').textContent==='Готово');

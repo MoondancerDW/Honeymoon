@@ -125,8 +125,10 @@ test('disk-backed server writes private chat logs beside its save and drains the
     assert.equal((await post('chat',{text:ascii+'x'},{status:400})).error,'invalid_chat');
     assert.equal((await post('chat',{text:astral+'🌙'},{status:400})).error,'invalid_chat');
     await post('profile',{nickname:'Проверка имени'});
-    const leaked=await fetch(origin+'/state/chat-logs/'+name,{headers:{Cookie:cookie}});
-    assert.equal(leaked.status,404);
+    for (const privatePath of ['chat-logs/'+name,'world-audit/world.sqlite']) {
+      const leaked=await fetch(origin+'/state/'+privatePath,{headers:{Cookie:cookie}});
+      assert.equal(leaked.status,404);
+    }
     await feed.body.cancel();
     feed=undefined;
     await app.close();
@@ -145,7 +147,7 @@ test('disk-backed server writes private chat logs beside its save and drains the
     await app?.close();
     for (const entry of await readdir(directory,{withFileTypes:true})) {
       const path=join(directory,entry.name);
-      if (entry.isDirectory() && ['chat-logs','load-logs'].includes(entry.name)) {
+      if (entry.isDirectory() && ['chat-logs','load-logs','world-audit'].includes(entry.name)) {
         for (const day of await readdir(path)) await unlink(join(path,day));
         await rmdir(path);
       } else await unlink(path);

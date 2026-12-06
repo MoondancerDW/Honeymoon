@@ -7,6 +7,7 @@ import { networkInterfaces } from 'node:os';
 import { parseArgs } from 'node:util';
 import {fileURLToPath} from 'node:url';
 import { createHoneymoonServer } from './server/index.mjs';
+import {createRestartableWorld} from './server/world-backups.mjs';
 import * as geometry from './world/geometry.mjs';
 import {acquireInstance} from './single-instance.mjs';
 
@@ -82,13 +83,13 @@ if (!instance.primary) {
     if (!values['no-browser']) openBrowser(info.url);
   }
 } else {
-  let app;
+  let world;
   let tunnel;
   let closed;
   const close = () => closed ??= (async () => {
     try {
       if (tunnel?.exitCode === null) tunnel.kill();
-      await app?.close();
+      await world?.close();
     } finally { await instance.close(); }
   })();
   for (const signal of ['SIGINT','SIGTERM','SIGHUP','SIGBREAK']) process.once(signal,() => { void close(); });
@@ -113,8 +114,9 @@ if (!instance.primary) {
       addresses.filter(item => !item.internal && item.family === 'IPv4').map(item => ({name,address:item.address}))) : [];
     let localOrigin;
     let availableLanOrigin;
-    app = createHoneymoonServer({
-      geometry,
+    const npcAdminKey=editorKey();
+    world=createRestartableWorld(restoreBackup=>createHoneymoonServer({
+      geometry,restoreBackup,
       secure:Boolean(remote),
       allowedOrigin:remote?.url,
       comparisonOrigin:remote?.comparisonOrigin,
@@ -122,9 +124,10 @@ if (!instance.primary) {
       inviteRequired:true,
       monitorNetwork:values.internet,
       ownerOnPrimary:mode==='local',
-      npcAdminKey:editorKey(),
+      npcAdminKey,
       initialMode:'game',
-    });
+    }));
+    const {app}=world;
     const gamePort = await listenAvailable(app.server,values.lan ? '0.0.0.0' : '127.0.0.1',requestedPort);
     const gameUrl = `http://127.0.0.1:${gamePort}/`;
     const lanAddress = lanAddresses.find(item => !/tailscale|vethernet|virtual/i.test(item.name)) ?? lanAddresses[0];

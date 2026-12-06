@@ -7,6 +7,8 @@ import * as geometry from '../world/geometry.mjs';
 import { loadBase } from './base.mjs';
 import { createGame } from './game.mjs';
 import { openStore } from './store.mjs';
+import {createSurvival} from './survival.mjs';
+import {harvestRule} from '../world/survival-tools.mjs';
 
 const work = fileURLToPath(new URL('../work/', import.meta.url));
 const lower = { x: 8, y: 1, z: 10 };
@@ -98,4 +100,56 @@ test('wooden door toggles as one durable revision and respects both halves of th
   assert.deepEqual(closing.output.changes.map(change => [change.cell, change.revision]), [[closed, 3], [hinge, 3]]);
   assert.equal(game.action(opener, command('iron-door', { x: 10, y: 1, z: 10 }, 0)).output.error, 'no_interaction');
   assert.equal(game.action(opener, command('orphan-door', { x: 6, y: 1, z: 10 }, 0)).output.error, 'no_interaction');
+});
+
+test('either half and loss of the support remove a complete imported pair', async t=>{
+  for (const y of [0,1,2]) await t.test(`remove at y=${y}`,t=>{
+    mkdirSync(work,{recursive:true});
+    const directory=mkdtempSync(join(work,'wood-door-test-'));
+    const store=openStore(':memory:');
+    t.after(()=>{
+      store.close();
+      rmSync(directory,{recursive:true,force:true});
+    });
+    const game=createGame(fixture(directory),store,geometry,{allowRemoval:true});
+    const player=store.createPlayer().id;
+    game.session(player);
+    if (!y) assert.equal(game.action(player,command('open-pair-for-floor',lower,0)).status,200);
+    const result=game.action(player,{
+      ...command(`remove-door-${y}`,{...lower,y},0),type:'remove',
+      ...(!y&&{hit:{x:8.5,y:1,z:10.45}}),
+    });
+    assert.equal(result.status,200,JSON.stringify(result.output));
+    assert.deepEqual(result.output.changes.map(change=>change.y).sort(),y?[1,2]:[0,1,2]);
+    assert.ok(result.output.changes.every(change=>change.cell===null && change.revision===(y?1:2)));
+  });
+});
+
+test('door harvesting yields the canonical placeable item for each material',()=>{
+  assert.deepEqual(harvestRule('legacy:64:9').drops,[{key:'creative:324:0',cell:'legacy:64:0',count:1}]);
+  assert.equal(harvestRule('legacy:71:4'),null);
+  assert.deepEqual(harvestRule('legacy:71:8',{key:'creative:270:0'}).drops,
+    [{key:'creative:330:0',cell:'legacy:71:0',count:1}]);
+});
+
+test('breaking an upper half in survival drops one door, even when it held water in an old save',t=>{
+  mkdirSync(work,{recursive:true});
+  const directory=mkdtempSync(join(work,'wood-door-test-'));
+  const store=openStore(':memory:');
+  t.after(()=>{
+    store.close();
+    rmSync(directory,{recursive:true,force:true});
+  });
+  const base=fixture(directory);
+  const revision=store.nextRevision();
+  store.writeEdit({...upper,cell:hinge,fluid:'water',object:null,revision},
+    JSON.stringify(base.getCell(upper.x,upper.y,upper.z)));
+  const survival=createSurvival(store,'game');
+  const game=createGame(base,store,geometry,{allowRemoval:true,survival});
+  const player=store.createPlayer().id;
+  game.session(player);
+  const result=game.action(player,{...command('survival-upper-door',upper,revision),type:'remove'});
+  assert.equal(result.status,200,JSON.stringify(result.output));
+  assert.deepEqual(result.output.changes.map(change=>change.cell),['legacy:9:0',null]);
+  assert.deepEqual(game.droppedItemSnapshot(player).map(drop=>[drop.item.key,drop.item.count]),[['creative:324:0',1]]);
 });

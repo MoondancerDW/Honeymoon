@@ -301,6 +301,38 @@ test('the standard server lets players break and build in original-world cells',
   assert.equal(placed.data.changes[0].cell,'legacy:4:0');
 });
 
+test('only an administrator can retrieve exact cell history through HTTP or chat',async t=>{
+  const directory=makeWorkspace();
+  const base=writeFixture(directory);
+  const key='private-test-world-audit-administrator';
+  const app=await start(base,join(directory,stateFile),{npcAdminKey:key});
+  t.after(async()=>{
+    await app.close();
+    rmSync(directory,{recursive:true,force:true});
+  });
+  const {cookie}=await request(app,'/api/session',{payload:{}});
+  const action=command('remove','audited-removal');
+  const removed=await request(app,'/api/action',{cookie,payload:action});
+  assert.equal(removed.status,200,JSON.stringify(removed.data));
+  assert.equal((await request(app,'/api/action',{cookie,payload:action})).status,200);
+  const stale=await request(app,'/api/action',{cookie,payload:{...action,requestId:'stale-removal'}});
+  assert.equal(stale.status,409);
+  const path='/api/admin/world-audit?x=8&y=1&z=10';
+  const chat={cookie,payload:{text:'/history 8 1 10',channel:'global'}};
+  assert.equal((await request(app,path,{cookie})).status,403);
+  assert.deepEqual((await request(app,'/api/chat',chat)).data,{command:'history'});
+  assert.equal((await request(app,'/api/npcs/admin',{cookie,payload:{key}})).status,200);
+  const audit=await request(app,path,{cookie});
+  assert.equal(audit.status,200,JSON.stringify(audit.data));
+  assert.deepEqual(audit.data.position,[8,1,10]);
+  assert.equal(audit.data.entries.length,1);
+  assert.equal(audit.data.entries[0].kind,'break');
+  assert.equal(audit.data.entries[0].item.key,'legacy:1:0');
+  assert.equal(audit.data.entries[0].item.count,1);
+  assert.match(audit.data.entries[0].player.uid,/^[a-f\d-]{36}$/u);
+  assert.deepEqual((await request(app,'/api/chat',chat)).data,{command:'history',result:audit.data});
+});
+
 test('restricting original removal retains placed-block ownership and rejects unattributed edits', async t => {
   const directory = makeWorkspace();
   const base = writeFixture(join(directory, 'world'));

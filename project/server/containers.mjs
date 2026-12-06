@@ -6,6 +6,8 @@ import {paneOpaqueBlocks} from '../world/block-geometry-properties.mjs';
 import {itemStackLimit,itemStackPortion} from '../world/item-stack.mjs';
 import {stackType} from '../world/item-text.mjs';
 import {ponyArmor} from '../world/pony-armor.mjs';
+import {releaseBlock} from '../world/vanilla-release.mjs';
+import {emptyBucket,furnaceFuelTicks,furnaceRecipe,isFurnace} from '../world/furnace-rules.mjs';
 
 export const containerActions = new Set(['container_open','container_read','container_move','container_close']);
 const maxStacks = {inventory:36, storage:64};
@@ -15,6 +17,7 @@ const compound = value => Boolean(value) && typeof value === 'object' && !Array.
 const inSlot = (slot,size) => Number.isInteger(slot) && slot >= 0 && slot < size;
 const nativeKey = /^(?:creative|legacy):(\d+):(\d+)$/;
 const STACK_EXTENSION = 'HoneymoonStack';
+const automationContainers = new Set([23,54,61,62,releaseBlock.trappedChest,releaseBlock.hopper,releaseBlock.dropper]);
 
 function endpoint(input) {
   const {side,slot} = input ?? {};
@@ -54,12 +57,9 @@ export function rawContainerStack(stack, slot, single = false) {
 
 function permits(spec, slot, stack) {
   if (!stack) return true;
-  const id = Number(stack.key.split(':')[1]);
+  const id = Number(nativeKey.exec(stack.key)?.[1]);
   switch (spec.filter) {
     case 'armor': return ponyArmor(stack.key)?.slot === 3-slot;
-    case 'book': return [340,386,387,403].includes(id);
-    case 'desk': return [339,340,386,387,403].includes(id);
-    case 'potion': return id === 373 || id === 374;
     case 'record': return id >= 2256 && id <= 2267;
     default: return true;
   }
@@ -122,13 +122,17 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
     })};
   }
 
-  function materials(player, current, mode='details') {
+  function materials(player, current, mode='details', read=getCell) {
     const spec = containerSpec(current);
     if (!spec) throw new RequestError(409,'not_a_container');
+    const owner = spec.ownerAccess ? store.getEditOwner(...coordinates(current)) : null;
+    if (spec.ownerAccess && !owner) throw new RequestError(409,'mailbox_unavailable');
+    const depositOnly = spec.ownerAccess && owner !== player;
     const cells = [current];
     if (spec.pair) {
-      const other = chestNeighbors.map(([dx,dz]) => getCell(current.x+dx,current.y,current.z+dz))
-        .find(cell => blockState(cell)[0] === 54);
+      const [id]=blockState(current);
+      const other = chestNeighbors.map(([dx,dz]) => read(current.x+dx,current.y,current.z+dz))
+        .find(cell => blockState(cell)[0] === id);
       if (other) cells.push(other);
       cells.sort((a,b)=>a.z-b.z || a.x-b.x);
     }
@@ -148,10 +152,62 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
       return {cell,data,raw,slots};
     });
     return {
-      spec,groups,personalVersion:personal?.revision ?? 0,
+      spec,groups,depositOnly,personalVersion:personal?.revision ?? 0,
+      ...(depositOnly && {blockedSlots:Array.from({length:spec.size},(_,slot)=>slot)
+        .filter(slot=>groups[0].raw.some(item=>rawSlot(item,spec.single)===slot))}),
       slots:groups.flatMap(group=>group.slots),
       version:groups.map(({cell})=>[cell.x,cell.y,cell.z,cell.revision].join(',')).join(':') +
         (spec.personal ? ':'+String(personal?.revision ?? 0) : ''),
+    };
+  }
+
+  function changeDeviceSlot(view,index,stack) {
+    const {spec,groups}=view;
+    const group=groups[Math.floor(index/spec.size)], slot=index%spec.size;
+    const raw=group.raw.filter(item=>rawSlot(item,spec.single)!==slot);
+    if (stack) raw.push(rawContainerStack(stack,slot,spec.single));
+    return withData(group.cell,spec,{...group.data,[spec.field]:raw});
+  }
+
+  function furnaceChange(view,slots,lit) {
+    const {spec,groups:[group]}=view;
+    const changed=new Set(slots.flatMap((stack,slot)=>stack!==view.slots[slot]?[slot]:[]));
+    const items=group.raw.filter(item=>!changed.has(rawSlot(item,false)));
+    for (const slot of changed) if (slots[slot]) items.push(rawContainerStack(slots[slot],slot));
+    const cell={...group.cell,cell:blockKey(lit?62:61,blockState(group.cell)[1])};
+    return withData(cell,spec,{...group.data,[spec.field]:items});
+  }
+
+  function deviceView(cell,read) {
+    return automationContainers.has(blockState(cell)[0]) ? materials(null,cell,'details',read) : undefined;
+  }
+
+  function deviceSlots(view,face,extract) {
+    if (!isFurnace(view.groups[0].cell)) return view.slots.map((_,slot)=>slot);
+    if (extract) return face===0 ? (view.slots[1]?.key===emptyBucket?[2,1]:[2]) : [];
+    return face===1?[0]:face>=2?[1]:[];
+  }
+
+  function insertDevice(view,stack,face) {
+    if (!view) return null;
+    const slots=deviceSlots(view,face,false);
+    const furnace=isFurnace(view.groups[0].cell);
+    const candidates=slots.filter(index=>furnace ? index===0 ? furnaceRecipe(stack) : furnaceFuelTicks(stack) :
+      permits(view.spec,index%view.spec.size,stack));
+    const identity=stackType(stack);
+    const index=candidates.find(slot=>view.slots[slot] && stackType(view.slots[slot])===identity &&
+      view.slots[slot].count<itemStackLimit(stack.key)) ?? candidates.find(slot=>!view.slots[slot]);
+    if (index===undefined) return null;
+    const count=view.slots[index]?.count??0;
+    const amount=Math.min(stack.count,itemStackLimit(stack.key)-count);
+    return {cell:changeDeviceSlot(view,index,{...itemStackPortion(stack,amount),count:count+amount}),amount};
+  }
+
+  function extractDevice(view,slot) {
+    const stored=view.slots[slot];
+    return {
+      stack:itemStackPortion(stored,1),
+      cell:changeDeviceSlot(view,slot,stored.count===1?null:{...stored,count:stored.count-1}),
     };
   }
 
@@ -160,6 +216,13 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
     const custom = groups.map(({data})=>data.CustomName).find(name => typeof name === 'string' && name.trim());
     const title = custom ?? (groups.length === 2 ? 'Двойной сундук' : spec.title);
     const description = {x:current.x,y:current.y,z:current.z,version,title};
+    if (view.depositOnly) {
+      const {blockedSlots} = view;
+      const empty = Array(spec.size).fill(null);
+      const contentVersion = createHash('sha256').update(JSON.stringify(['deposit',spec.size,blockedSlots])).digest('hex');
+      return {...description,title:`${title} · отправка`,depositOnly:true,blockedSlots,contentVersion,
+        ...(mode==='summary' ? {counts:empty} : {slots:empty})};
+    }
     if (!mode) return {...description,slots};
     // The shape and full contents identify cached details independently of the lid animation.
     const contentVersion = createHash('sha256').update(JSON.stringify([spec.size,groups.map(({raw})=>raw)])).digest('hex');
@@ -180,13 +243,17 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
   }
 
   function transfer(player, input, current, view) {
+    const {from,to,count} = input;
+    if (view.depositOnly && (from.side!=='inventory'||to.side!=='storage')) {
+      throw new RequestError(403,'mailbox_deposit_only');
+    }
     if (input.version !== view.version) throw new RequestError(409,'stale_container',{container:info(current,view,input.containerView)});
     const state = inventory.read(player);
     const slots = {inventory:state.slots,storage:view.slots};
-    const {from,to,count} = input;
     if (!inSlot(from.slot,slots[from.side].length) || !inSlot(to.slot,slots[to.side].length)) {
       throw new RequestError(400,'invalid_inventory_slot');
     }
+    if (view.depositOnly && view.blockedSlots.includes(to.slot)) throw new RequestError(409,'mailbox_slot_occupied');
     if (from.side === to.side && from.slot === to.slot) return {cells:[],effects:[]};
     const first = slots[from.side][from.slot], second = slots[to.side][to.slot];
     if (!first) return {cells:[],effects:[]};
@@ -196,6 +263,17 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
     if (!accepts(to,first)) throw new RequestError(409,'wrong_container_item');
     const changes = {inventory:new Map(),storage:new Map()};
     const set = (target,stack) => changes[target.side].set(target.slot,stack);
+    const storageEvents=[];
+    function auditTransfer(source,target,stack) {
+      const sourceGroup=source.side==='storage' ? groups[Math.floor(source.slot/spec.size)] : null;
+      const targetGroup=target.side==='storage' ? groups[Math.floor(target.slot/spec.size)] : null;
+      if (sourceGroup===targetGroup) return;
+      const metadata={container:spec.type,containerName:spec.title,personal:spec.personal===true,stack};
+      if (sourceGroup) storageEvents.push({...metadata,position:coordinates(sourceGroup.cell),
+        slot:source.slot%spec.size,kind:'withdraw'});
+      if (targetGroup) storageEvents.push({...metadata,position:coordinates(targetGroup.cell),
+        slot:target.slot%spec.size,kind:'deposit'});
+    }
     const amount = Math.min(count ?? first.count,first.count);
     if (second && stackType(first) !== stackType(second)) {
       if (amount !== first.count || amount > limit(to,first) || second.count > limit(from,second) || !accepts(from,second)) {
@@ -203,11 +281,15 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
       }
       set(from,second);
       set(to,first);
+      auditTransfer(to,from,second);
+      auditTransfer(from,to,first);
     } else {
       const moved = Math.min(amount,limit(to,first) - (second?.count ?? 0));
       if (moved <= 0) throw new RequestError(409,'inventory_full');
+      const portion=itemStackPortion(first,moved);
       set(from,moved < first.count ? {...first,count:first.count-moved} : null);
-      set(to,{...itemStackPortion(first,moved),count:(second?.count ?? 0)+moved});
+      set(to,{...portion,count:(second?.count ?? 0)+moved});
+      auditTransfer(from,to,portion);
     }
     for (const [slot,stack] of changes.inventory) state.slots[slot] = stack;
     if (changes.inventory.size) inventory.replace(player,state);
@@ -230,10 +312,11 @@ export function createContainers({store, inventory, getCell, getOriginalCell, cr
         cells.push(withData(cell,spec,data));
       }
     }
-    return {cells,effects:[]};
+    return {cells,effects:[],storageEvents};
   }
 
   return {
+    deviceView,deviceSlots,insertDevice,extractDevice,furnaceChange,
     contents(player,current) {
       const spec=containerSpec(current);
       if (!spec || spec.personal) return [];

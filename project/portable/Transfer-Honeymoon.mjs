@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 const databaseFile = 'honeymoon.sqlite';
 const ownerKeyFile = 'npc-admin.key';
 const requiredFiles = [databaseFile,ownerKeyFile];
-const historyDirectories = ['backups','chat-logs','load-logs'];
+const historyDirectories = ['backups','chat-logs','load-logs','world-audit'];
 const manifestFile = 'snapshot.json';
 
 function missingOnly(error) {

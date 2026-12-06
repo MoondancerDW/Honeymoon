@@ -1,4 +1,6 @@
 import {blockKey,blockState} from './block-interactions.mjs';
+import {doorItem,isDoor} from './doors.mjs';
+import {releaseBlock} from './vanilla-release.mjs';
 import {isChiselStair} from './placement-heading.mjs';
 import {isCandle,isTwilightCritter} from './placement-lighting.mjs';
 
@@ -12,6 +14,8 @@ const oreRanks={14:3,15:2,16:1,21:2,22:2,41:3,42:2,56:3,57:3,73:3,74:3,129:3,133
 const rock=new Set([1,4,7,14,15,16,21,22,23,24,41,42,43,44,45,48,49,52,56,57,61,62,67,70,71,73,74,79,87,98,101,108,109,112,113,114,116,117,118,120,121,128,129,130,133,138,139,145,147,148,152,153,154,155,156]);
 const soft=new Set([2,3,6,12,13,18,30,31,32,37,38,39,40,50,51,55,59,60,78,81,82,83,104,105,106,111,115,132,141,142,175,243]);
 const indestructible=new Set([7,90,119,120,137]);
+const releaseRock=new Set([releaseBlock.quartzSlab,releaseBlock.doubleQuartzSlab,
+  releaseBlock.stainedClay,releaseBlock.hardenedClay,releaseBlock.coal,releaseBlock.dropper]);
 export function classifyTool(stack,entry) {
   const id=Number(stack?.key?.split(':')[1]);
   for (const [tool,ids] of Object.entries(toolGroups)) if (ids.includes(id)) return {tool,rank:pickRanks.get(id)??1,id};
@@ -52,6 +56,10 @@ export function harvestRule(cell,stack,entry) {
   if (id===49 && (tool!=='pickaxe'||rank<4)) return null;
   if ((rock.has(id)||id>=750&&id<=768||id>=2160&&id<=2180&&!soft.has(id)) &&
       (tool!=='pickaxe'||rank<(oreRanks[id]??1))) return null;
+  if (releaseRock.has(id) && tool!=='pickaxe') return null;
+  if (isDoor(id)) return {drops:[doorItem(id)]};
+  const release=releaseHarvest(id,meta,tool,stack);
+  if (release) return release;
   if (id===30 && !['sword','shears'].includes(tool)) return null;
   if ([8,9,10,11,20,51,79,102].includes(id)) return {drops:[]};
   if (id===78 && tool!=='shovel') return {drops:[]};
@@ -65,6 +73,52 @@ export function harvestRule(cell,stack,entry) {
   const item=dropId>=256&&dropId<512 || [263,264,295,296,323,331,332,348,351,356,388,391,392,406].includes(dropId);
   const key=item?`creative:${dropId}:${damage}`:blockKey(dropId,damage);
   return {drops:[{key,count:1,...(!item&&{cell:key})}]};
+}
+
+const releaseDrop=(id,meta=0,count=1)=>{
+  const key=blockKey(id,meta);
+  return {drops:[{key,cell:key,count}]};
+};
+
+function releaseHarvest(id,meta,tool,stack) {
+  const type=releaseBlock;
+  const enchantment=(id)=>Array.isArray(stack?.nbt?.ench) ?
+    stack.nbt.ench.find(entry=>entry?.id===id)?.lvl??0 : 0;
+  const silk=enchantment(33)>0;
+  switch (id) {
+    case type.comparator:
+    case type.poweredComparator: return {drops:[{key:'creative:404:0',cell:blockKey(type.comparator,0),count:1}]};
+    case type.packedIce:
+    case type.stainedGlass:
+    case type.stainedPane: return silk ? releaseDrop(id,meta) : {drops:[]};
+    case type.quartzOre: {
+      if (silk) return releaseDrop(id,0);
+      const fortune=enchantment(35);
+      const count=fortune>0?Math.max(1,Math.floor(Math.random()*(fortune+2))):1;
+      return {drops:[{key:'creative:406:0',count}]};
+    }
+    case type.quartz: return releaseDrop(id,Math.min(2,meta));
+    case type.hay:
+    case type.activatorRail:
+    case type.acaciaStairs:
+    case type.darkOakStairs:
+    case type.quartzSlab: return releaseDrop(id);
+    case type.log:
+    case type.sapling:
+    case type.woodSlab: return releaseDrop(id,meta&1);
+    case type.doubleWoodSlab: return releaseDrop(type.woodSlab,meta&1,2);
+    case type.doubleQuartzSlab: return releaseDrop(type.quartzSlab,0,2);
+    case type.dirt: return silk&&meta===2 ? releaseDrop(id,2) : releaseDrop(3);
+    case type.leaves:
+      if (silk || tool==='shears') return releaseDrop(id,meta&1);
+      return Math.random()<.05 ? releaseDrop(type.sapling,meta&1) : {drops:[]};
+    case type.tallPlant:
+      if (meta&8) return {drops:[]};
+      if (meta===2 || meta===3) return tool==='shears' ? releaseDrop(31,meta-1,2) :
+        Math.random()<.125 ? {drops:[{key:'creative:295:0',count:1}]} : {drops:[]};
+      return releaseDrop(id,meta);
+    case type.infestedBrick: return silk ? releaseDrop(98,meta-2) : {drops:[]};
+  }
 }
 const recipe=(id,title,ingredients,output,count=1)=>({id,title,ingredients,output,count});
 export const basicRecipes=[

@@ -29,6 +29,7 @@ function leaveIdle(current) {
 export function createNpcActors({definitions,shared,walk,visibility,damagePlayer,sound,now,random=Math.random,
   settleBed=()=>undefined}) {
   const states=new Map();
+  let activeNpcs=new Map();
   let lastTick=0;
   function state(npc) {
     const previous=npc.position;
@@ -189,10 +190,11 @@ export function createNpcActors({definitions,shared,walk,visibility,damagePlayer
     const time=now();
     const dt=clamp((time-lastTick)/1000,0,.25);
     lastTick=time;
-    if (!players.length) return;
+    if (!players.length) {activeNpcs.clear();return;}
     const people=players.filter(player=>!player.spectator);
     const active=new Map();
     for (const player of players) for (const npc of inRange(player.position,72,true)) active.set(npc.id,npc);
+    activeNpcs=active;
     for (const npc of active.values()) {
       let current=state(npc);
       if (current.health<=0) {
@@ -266,5 +268,11 @@ export function createNpcActors({definitions,shared,walk,visibility,damagePlayer
       }
     }
   }
-  return {snapshot,get,view,tick,face,receiveAttack,clear:id=>states.delete(id)};
+  const plateEntities=()=>[...activeNpcs.values()].flatMap(npc=>{
+    const current=states.get(npc.id);
+    if (!current || current.health<=0) return [];
+    const scale=clamp(npc.scale,.35,2.5);
+    return [{...current.position,body:{halfWidth:.35*scale,height:1.6*scale}}];
+  });
+  return {snapshot,get,view,tick,face,receiveAttack,plateEntities,clear(id){states.delete(id);activeNpcs.delete(id);}};
 }

@@ -6,6 +6,12 @@ import {createSurvival} from './survival.mjs';
 import * as geometry from '../world/geometry.mjs';
 import {creativeMicroblock} from '../world/creative-items.mjs';
 import {stackRevision} from '../world/item-text.mjs';
+import {decorationContents} from '../world/decorative-blocks.mjs';
+import {releaseBlock} from '../world/vanilla-release.mjs';
+
+const releasePlantKeys=[`legacy:${releaseBlock.flower}:4`,`legacy:${releaseBlock.sapling}:0`,
+  `legacy:${releaseBlock.sapling}:1`];
+const tallPlant=`legacy:${releaseBlock.tallPlant}:0`;
 
 function fixture(t) {
   const store=openStore(':memory:');
@@ -13,7 +19,8 @@ function fixture(t) {
   const survival=createSurvival(store,'creative');
   const {id}=store.createPlayer();
   const cells=new Map([['4,1,4','legacy:58:0'],['5,1,4','legacy:2168:0']]);
-  const catalog=new Set(['legacy:1:0','legacy:58:0','legacy:2168:0','legacy:54:0','legacy:37:0','legacy:5:0']);
+  const catalog=new Set(['legacy:1:0','legacy:58:0','legacy:2168:0','legacy:54:0','legacy:37:0','legacy:5:0',
+    ...releasePlantKeys,tallPlant]);
   const base={hash:'world-use',catalog,manifest:{spawn:[4.5,1,7.5],bounds:{minX:0,maxX:15,minY:0,maxY:15,minZ:0,maxZ:15}},
     inBounds:(...point)=>point.every(n=>n>=0&&n<=15),
     getCell(x,y,z) {return {key:cells.get([x,y,z].join(','))??(y===0?'legacy:1:0':'air'),object:null};}};
@@ -35,7 +42,7 @@ function fixture(t) {
 }
 
 test('placing a pot item and planting a flower writes one ground-level block and spends the flower',t=>{
-  const {action,give,survival,id}=fixture(t);
+  const {action,give,survival,id,store}=fixture(t);
   give('creative:390:0');
   const position={x:3,y:1,z:5};
   const placed=action({type:'place',...position,creativeItem:'creative:390:0',cell:'legacy:140:0',yaw:0,
@@ -48,14 +55,52 @@ test('placing a pot item and planting a flower writes one ground-level block and
   assert.equal(planted.changes[0].cell,'legacy:140:2');
   assert.equal(planted.inventory.slots[0].count,1);
   assert.ok(geometry.shapeFor('legacy:140:2').some(box=>box.kind==='cross'));
+  const [placement,deposit]=store.audit.read([position.x,position.y,position.z]).entries;
+  assert.equal(deposit.kind,'deposit');
+  assert.equal(deposit.container.id,placement.container.id);
+  assert.equal(deposit.item.key,'legacy:37:0');
+});
+
+test('new short flowers and saplings fit old pots and retain their identity on withdrawal or break',async t=>{
+  for (const [index,key] of releasePlantKeys.entries()) await t.test(key,t=>{
+    const {action,call,give,survival,id,store,game}=fixture(t);
+    const position={x:3,y:1,z:5};
+    give('creative:390:0');
+    const placed=action({type:'place',...position,creativeItem:'creative:390:0',cell:'legacy:140:0',
+      against:{...position,y:0}}).changes[0];
+    give(tallPlant);
+    assert.equal(call({type:'interact',...position,expectedRevision:placed.revision}).output.error,'invalid_decoration');
+    give(key);
+    survival.setMode(id,'game');
+    const put=action({type:'interact',...position,expectedRevision:placed.revision});
+    const [planted]=put.changes;
+    assert.equal(planted.cell,'legacy:140:0');
+    assert.equal(planted.object.data.pottedPlant,key);
+    assert.equal(put.inventory.slots[0],null);
+    assert.equal(store.getEdit(3,1,5).object.data.pottedPlant,key);
+    const sprite=geometry.shapeFor({key:planted.cell,object:planted.object}).find(box=>box.kind==='cross');
+    assert.equal(sprite.tint,geometry.shapeFor(key)[0].tint);
+    assert.ok(sprite.y0>=.31 && sprite.y1<=1);
+    assert.equal(geometry.shapeFor('legacy:140:0').length,1);
+    const removal=action({type:index===0?'interact':'remove',...position,expectedRevision:planted.revision});
+    assert.equal(removal.changes[0].cell,index===0?'legacy:140:0':null);
+    assert.equal(decorationContents(removal.changes[0]),null);
+    const recovered=game.droppedItemSnapshot(id).filter(drop=>drop.item.key===key);
+    assert.deepEqual(recovered.map(drop=>drop.item.count),[1]);
+    const audit=store.audit.read([3,1,5]).entries;
+    assert.ok(audit.some(entry=>entry.kind==='deposit' && entry.item.key===key));
+    if (index===0) assert.ok(audit.some(entry=>entry.kind==='withdraw' && entry.item.key===key));
+  });
 });
 
 test('jar stores and shows a cookie and cake heals two health for each of six slices',t=>{
-  const {action,give,survival,id}=fixture(t);
+  const {action,give,survival,id,store}=fixture(t);
   give('creative:357:0');
   const filled=action({type:'interact',x:5,y:1,z:4}).changes[0];
   assert.equal(filled.object.data.jarContent,'cookie');
   assert.ok(geometry.shapeFor({key:filled.cell,object:filled.object}).length>2);
+  assert.deepEqual(store.audit.read([5,1,4]).entries.map(event=>[event.kind,event.item.key,event.item.count]),
+    [['deposit','creative:357:0',1]]);
 
   give('creative:354:0');
   const position={x:3,y:1,z:5};
@@ -136,6 +181,67 @@ test('RedPower grid crafts from server inventory and preserves remaining saw wea
   const finished=game.craft(id,undefined,station,grid);
   assert.equal(finished.inventory.slots[4],null);
   assert.equal(finished.grid[1],null);
+});
+
+test('normal crafting retains matching ingredients and Shift crafting safely repeats the same recipe',t=>{
+  const {game,id,store,survival}=fixture(t);
+  const slots=Array(36).fill(null);
+  const plank='legacy:5:0';
+  slots[4]={key:plank,cell:plank,count:6};
+  store.putState('inventory',id,'slots',3,{slots,selected:4});
+  survival.setMode(id,'game');
+  const ref={slot:4,revision:stackRevision(slots[4])};
+  const grid=[ref,null,ref,null];
+
+  assert.throws(()=>game.craft(id,undefined,undefined,grid,{repeat:8}),{code:'invalid_craft_grid'});
+  const first=game.craft(id,undefined,undefined,grid,{retain:true});
+  assert.equal(first.crafted,1);
+  const left=first.inventory.slots[4];
+  assert.equal(left.count,4);
+  assert.deepEqual(first.grid,[{slot:4,revision:stackRevision(left)},null,{slot:4,revision:stackRevision(left)},null]);
+  assert.throws(()=>game.craft(id,undefined,undefined,grid,{repeat:true}),{code:'stale_inventory_item'});
+  const batch=game.craft(id,undefined,undefined,first.grid,{repeat:true});
+  assert.equal(batch.crafted,2);
+  assert.equal(batch.inventory.slots[4],null);
+  assert.equal(batch.inventory.slots.find(stack=>stack?.key==='creative:280:0').count,12);
+  assert.deepEqual(batch.grid,[null,null,null,null]);
+});
+
+test('bulk crafting keeps completed crafts and rolls back an individual craft when output cannot fit',t=>{
+  const {game,id,store,survival}=fixture(t);
+  const plank='legacy:5:0', stick='creative:280:0';
+  const slots=Array(36).fill({key:'creative:265:0',count:64});
+  slots[4]={key:plank,cell:plank,count:16};
+  slots[6]={key:stick,count:60};
+  store.putState('inventory',id,'slots',3,{slots,selected:4});
+  survival.setMode(id,'game');
+  const ref={slot:4,revision:stackRevision(slots[4])};
+  const batch=game.craft(id,undefined,undefined,[null,ref,null,ref],{repeat:true});
+  assert.equal(batch.crafted,1);
+  assert.equal(batch.inventory.slots[4].count,14);
+  assert.equal(batch.inventory.slots[6].count,64);
+  assert.deepEqual(batch.grid.map(cell=>cell?.slot??null),[null,4,null,4]);
+  assert.deepEqual(store.getState('inventory',id,'slots').value.slots,batch.inventory.slots);
+});
+
+test('bulk RedPower cutting stops when the worn saw breaks and leaves unused lumber',t=>{
+  const {game,id,store,survival}=fixture(t);
+  const station={x:4,y:1,z:4,expectedRevision:0};
+  const slots=Array(36).fill(null);
+  slots[4]={key:'creative:9261:319',count:1};
+  slots[5]={key:'legacy:5:0',cell:'legacy:5:0',count:3};
+  store.putState('inventory',id,'slots',3,{slots,selected:4});
+  survival.setMode(id,'game');
+  const grid=Array(9).fill(null);
+  grid[0]={slot:4,revision:stackRevision(slots[4])};
+  grid[3]={slot:5,revision:stackRevision(slots[5])};
+  const batch=game.craft(id,undefined,station,grid,{repeat:true});
+  assert.equal(batch.crafted,2);
+  assert.equal(batch.inventory.slots[4],null);
+  assert.equal(batch.inventory.slots[5].count,1);
+  assert.equal(batch.inventory.slots.find(stack=>stack?.key==='creative:750:4354').count,4);
+  assert.equal(batch.grid[0],null);
+  assert.equal(batch.grid[3].slot,5);
 });
 
 test('the 2-by-2 inventory grid consumes one unit per reference without using a table',t=>{

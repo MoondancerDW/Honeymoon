@@ -24,4 +24,23 @@ test('BiblioCraft sends visible item slots and armor color without exposing item
   assert.deepEqual(stand.data, {StandInventory: [{id: 298, Damage: 0, Slot: 0, tag: {display: {color: 5000268}}}]});
   const shelf = displayObject({type: 'GenericShelfTile', data: {genericShelfAngle: 2, ShelfInventory: [item]}});
   assert.deepEqual(shelf.data, {genericShelfAngle: 2, ShelfInventory: [{id: 298, Damage: 0, Slot: 0}]});
+  const bookcase=displayObject({type:'BookcaseTile',data:{Inventory:[item]}});
+  assert.deepEqual(bookcase.data,{Inventory:[{id:298,Damage:0,Slot:0}]});
+});
+
+test('shelves render exact icons and positions, even when a book is the only item',()=>{
+  const models={'legacy:2250:0':{surfaces:[surface],groups:{top1:[surface]}}};
+  const items={'264:0':{uv:[.1,.1,.2,.2]},'387:0':{uv:[.4,.4,.5,.5]},'373:16341':{uv:[.6,.6,.7,.7]}};
+  const catalog={models,items};
+  const books=biblioFor(catalog,2250,0,{filledTopSlots:1,Inventory:[{id:387,Slot:6}]});
+  assert.equal(books.surfaces.length,2);
+  assert.ok(books.surfaces[1].positions[0]>.7);
+  assert.deepEqual(books.surfaces[1].uv,[.4,.5,.5,.5,.5,.4,.4,.4]);
+  const potion=biblioFor(catalog,2250,0,{Inventory:[{id:373,Damage:16341,Slot:8}]});
+  assert.ok(potion.surfaces[1].positions[1]<.3);
+  assert.deepEqual(potion.surfaces[1].uv,[.6,.7,.7,.7,.7,.6,.6,.6]);
+  const mixed=biblioFor(catalog,2250,0,{filledTopSlots:2,Inventory:[{id:1,Slot:0},{id:264,Slot:1}]});
+  assert.equal(mixed.surfaces.filter(quad=>quad.family==='terrain').length,6);
+  assert.equal(mixed.surfaces.length,8);
+  assert.ok(mixed.surfaces.at(-1).positions[0]>mixed.surfaces[1].positions[0]);
 });

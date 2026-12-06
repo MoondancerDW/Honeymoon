@@ -2,6 +2,7 @@ import {itemPlacementCells} from './creative-items.mjs';
 import {itemStackPortion} from './item-stack.mjs';
 import {minecraftItemCode} from './minecraft-id.mjs';
 import {matchRedPowerBag,matchRedPowerWorkbench} from './redpower-workbench.mjs';
+import {legacyEquivalentWildcard} from './vanilla-release.mjs';
 
 const stackKey=/^(legacy|creative):(\d+):(\d+)$/;
 
@@ -38,19 +39,20 @@ export function craftStack(output) {
   return {key,count,...(cell && {cell}),...(nbt && {nbt})};
 }
 
-export function adaptVanillaWorkbench(data) {
+export function adaptVanillaWorkbench(data,keyFor=nativeKey) {
   return data.map(({width,height,ingredients,output,copyNbt})=>({
     ...(width && {size:[width,height]}),
-    inputs:ingredients.map(ingredient=>ingredient && nativeKey(ingredient)),
-    output:[nativeKey(output),output[2],output[3]],
+    inputs:ingredients.map(ingredient=>ingredient && keyFor(ingredient)),
+    output:[keyFor(output),output[2],output[3]],
     ...(copyNbt && {copyNbt}),
   }));
 }
 
-function inputMatches(ingredient,key) {
+export function craftingInputMatches(ingredient,key) {
   if (!ingredient || !key) return ingredient===key;
   const choices=Array.isArray(ingredient) ? ingredient : [ingredient];
-  return choices.some(choice=>choice.endsWith(':*') ? key.startsWith(choice.slice(0,-1)) : key===choice);
+  return choices.some(choice=>choice.endsWith(':*') ?
+    key.startsWith(choice.slice(0,-1)) || legacyEquivalentWildcard(key)===choice : key===choice);
 }
 
 function matchShape({size:[width,height],inputs},keys,side,flip) {
@@ -61,7 +63,7 @@ function matchShape({size:[width,height],inputs},keys,side,flip) {
       const row=Math.floor(at/side)-y, col=at%side-x;
       const index=row>=0&&row<height&&col>=0&&col<width ? row*width+(flip?width-1-col:col) : -1;
       const wanted=index<0?null:inputs[index];
-      if (!inputMatches(wanted,keys[at])) {matches=false;break;}
+      if (!craftingInputMatches(wanted,keys[at])) {matches=false;break;}
       if (wanted) slots[index]=at;
     }
     if (matches) return slots;
@@ -72,7 +74,7 @@ function matchShapeless({inputs},keys,used) {
   const ingredientAt=new Array(keys.length).fill(-1);
   function assign(ingredient,visited) {
     for (const slot of used) {
-      if (visited.has(slot) || !inputMatches(inputs[ingredient],keys[slot])) continue;
+      if (visited.has(slot) || !craftingInputMatches(inputs[ingredient],keys[slot])) continue;
       visited.add(slot);
       if (ingredientAt[slot]===-1 || assign(ingredientAt[slot],visited)) {
         ingredientAt[slot]=ingredient;
@@ -129,9 +131,9 @@ function findStaticRecipe(recipes,keys,used,side) {
   return mirrored;
 }
 
-export function createWorkbenchMatcher({vanilla=[],mods=[],special=()=>null,remainder=()=>null}={}) {
+export function createWorkbenchMatcher({vanilla=[],mods=[],additions=[],special=()=>null,remainder=()=>null}={}) {
   const byCount=new Map();
-  for (const recipe of [...adaptVanillaWorkbench(vanilla),...mods]) {
+  for (const recipe of [...additions,...adaptVanillaWorkbench(vanilla),...mods]) {
     const count=recipe.inputs.filter(Boolean).length;
     const list=byCount.get(count)??[];
     list.push(recipe);

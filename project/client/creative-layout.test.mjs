@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {arrangeCreativeCatalog} from './creative-layout.mjs';
+import {mailboxKey} from '../world/mailbox.mjs';
+import {releasedWoodDoors,vanillaReleaseBlocks,vanillaReleaseItems} from '../world/vanilla-release.mjs';
 
 const entry = (key,extra = {}) => ({key,...extra});
 
@@ -32,4 +34,18 @@ test('creative tabs retain original item metadata while deduplicating each stack
   assert.equal(combat.cards.filter(card=>card.entry === books).length,1);
   assert.deepEqual(build.cards.map(card=>card.entry),wool);
   assert.deepEqual(decor.cards.map(card=>card.entry),[frame,invisible]);
+});
+
+test('new cells append to creative categories and stay searchable without replacing legacy entries',()=>{
+  const mailbox=entry(mailboxKey,{category:'decor'}), legacy=entry('legacy:54:0');
+  const layout=arrangeCreativeCatalog([legacy,mailbox,...vanillaReleaseBlocks,...vanillaReleaseItems]);
+  const keys=id=>layout.tabs.find(tab=>tab.id===id).cards.map(card=>card.entry.key);
+  assert.equal(keys('decorations')[0],legacy.key);
+  assert.ok(keys('decorations').includes(mailboxKey));
+  for (const [,id] of releasedWoodDoors) assert.ok(keys('redstone').includes('creative:'+id+':0'));
+  assert.ok(keys('buildingBlocks').includes('legacy:172:0'));
+  assert.equal(layout.cards.filter(card=>card.entry.key===mailboxKey).length,1);
+  for (const entry of [...vanillaReleaseBlocks,...vanillaReleaseItems]) {
+    assert.ok(layout.cards.some(card=>card.entry.key===entry.key),entry.key);
+  }
 });

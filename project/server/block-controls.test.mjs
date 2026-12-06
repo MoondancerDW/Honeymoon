@@ -329,6 +329,24 @@ test('pressed wooden button opens both iron door halves and survives a restart u
   assert.equal(game.advance(), null);
 });
 
+test('an iron door placed beside a powered lever opens immediately and releases with the lever',t=>{
+  const base=fixture([[6,1,6,69,13],[15,1,15,71,0]]);
+  const store=openStore(':memory:');
+  t.after(()=>store.close());
+  const game=gameFor(base,store,()=>0);
+  const player=store.createPlayer().id;
+  game.session(player);
+  const placement=game.action(player,{
+    type:'place',requestId:'place-powered-iron-door',x:5,y:1,z:6,against:{x:5,y:0,z:6},
+    expectedRevision:0,cell:'legacy:71:0',yaw:0,
+  });
+  assert.equal(placement.status,200,JSON.stringify(placement.output));
+  assert.deepEqual(placement.output.changes.map(change=>change.cell),['legacy:71:7','legacy:71:8']);
+  const release=game.action(player,command('release-powered-iron-door',[6,1,6]));
+  assert.equal(release.status,200,JSON.stringify(release.output));
+  assert.deepEqual(release.output.changes.map(change=>change.cell),['legacy:69:5','legacy:71:3','legacy:71:8']);
+});
+
 test('lever powers vanilla dust, repeaters, and compatible lamps with their native delays', t => {
   const base = fixture([
     [5, 1, 6, 69, 5], [6, 1, 6, 55, 0], [7, 1, 6, 55, 0], [8, 1, 6, 93, 5],

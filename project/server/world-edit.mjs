@@ -1,5 +1,7 @@
 import {RequestError} from './errors.mjs';
 import {blockKey,blockState} from '../world/block-interactions.mjs';
+import {withoutContainerContents} from '../world/containers.mjs';
+import {hasMailboxMail,mailboxKey} from '../world/mailbox.mjs';
 
 export const worldEditBlockLimit=4096;
 const maxClipboardBytes=2*1024*1024;
@@ -75,7 +77,12 @@ export function createWorldEdit({game,isAdmin,isCreative}) {
     return game.read(position);
   }
   function apply(player,entries,current) {
-    const changes=entries.filter(entry=>!sameData(currentAt(entry),entry));
+    const changes=entries.filter(entry=>{
+      const previous=currentAt(entry);
+      if (sameData(previous,entry)) return false;
+      if (hasMailboxMail(previous)) throw new RequestError(409,'mailbox_not_empty');
+      return true;
+    });
     const bytes=Buffer.byteLength(JSON.stringify(changes));
     if (bytes>maxClipboardBytes) throw new RequestError(409,'worldedit_data_limit');
     const result=game.write(player,changes);
@@ -122,7 +129,7 @@ export function createWorldEdit({game,isAdmin,isCreative}) {
         for (const position of positions(bounds)) {
           const source=currentAt(position);
           const {cell,object,parts,fluid,voxels}=source;
-          const data={cell,object,parts,fluid,voxels};
+          const data={cell,object:cell===mailboxKey?withoutContainerContents(cell,object):object,parts,fluid,voxels};
           size+=Buffer.byteLength(JSON.stringify(data));
           if (size>maxClipboardBytes) throw new RequestError(409,'worldedit_data_limit');
           cells.push({offset:axes.map(axis=>position[axis]-anchor[axis]),data});

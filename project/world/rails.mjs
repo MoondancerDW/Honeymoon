@@ -9,10 +9,11 @@ const endsByShape = [
 
 export function railFor(cell) {
   const [id, meta] = blockState(cell);
-  if ((id !== 66 && id !== 27 && id !== 28) || meta > 15) return null;
+  if ((id !== 66 && id !== 27 && id !== 28 && id !== 157) || meta > 15) return null;
   const shape = id === 66 ? meta : meta & 7;
   if (shape > (id === 66 ? 9 : 5)) return null;
-  return {id, meta, shape, powered: id === 27 && Boolean(meta & 8), ends:endsByShape[shape],
+  return {id, meta, shape, powered: id === 27 && Boolean(meta & 8),
+    ...(id===157&&{active:Boolean(meta & 8)}),ends:endsByShape[shape],
     length: shape >= 6 ? Math.PI / 4 : shape >= 2 ? Math.SQRT2 : 1};
 }
 

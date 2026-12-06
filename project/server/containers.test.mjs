@@ -19,6 +19,8 @@ const originalTag = {
   modData:{int64:{$nbt:'long',value:'11892379324890'},bytes:{type:'Buffer',data:[3,2,1]}},
 };
 const [a,b,c,d] = [[-5,1,4],[-4,1,4],[-3,1,4],[-2,1,4]];
+const [potionShelf,genericShelf,cupboard,buffer] = [[-3,1,8],[-4,1,8],[-5,1,8],[-2,1,8]];
+const potionKey='creative:373:8197', splashPotion='creative:373:16389', bottleKey='creative:374:0';
 const at = (position,type,cell,data = {}) => ({key:cell,object:{type,position,key:'tile:'+position.join(':'),data}});
 const fixture = () => {
   const cells = new Map([
@@ -26,6 +28,10 @@ const fixture = () => {
     [b.toString(),at(b,'Chest','legacy:54:3',{Items:[{id:1,Damage:0,Slot:13,Count:20}]})],
     [c.toString(),at(c,'BookcaseTile','legacy:2250:0',{Inventory:[{id:387,Damage:0,Slot:3,Count:1,tag:originalTag}]})],
     [d.toString(),at(d,'EnderChest','legacy:130:3')],
+    [potionShelf.toString(),at(potionShelf,'PotionShelfTile','legacy:2252:0',{PotionInventory:[{id:373,Damage:8197,Slot:5,Count:1}]})],
+    [genericShelf.toString(),at(genericShelf,'GenericShelfTile','legacy:2254:0')],
+    [cupboard.toString(),at(cupboard,'TileEntityWoodBlocksTwo','legacy:201:0')],
+    [buffer.toString(),at(buffer,'RPBuffer','legacy:751:2')],
   ]);
   const bounds = {minX:-16,minY:0,minZ:0,maxX:15,maxY:15,maxZ:15};
   return {
@@ -45,7 +51,7 @@ function clients(t) {
   t.after(()=>store.close());
   const start = () => createGame(base,store,geometry,{
     allowRemoval:true,modules:[],creativeBlocks:new Set(['legacy:1:0','legacy:54:3']),
-    creativeItems:new Map([[itemKey,{id:387}]]),
+    creativeItems:new Map([[itemKey,{id:387}],[potionKey,{id:373}],[splashPotion,{id:373}],[bottleKey,{id:374}]]),
   });
   let game = start();
   let sequence = 0;
@@ -56,6 +62,7 @@ function clients(t) {
       requestId:'container-'+(++sequence),...rest});
     action.teleport=position=>game.teleport(player,position);
     action.drops=()=>game.droppedItemSnapshot(player);
+    action.player=player;
     return action;
   };
   return {add,base,store,restart(){game=start();}};
@@ -161,6 +168,62 @@ test('independent ender inventories and original modded shelf write back their e
   assert.equal(second('container_read',d).output.container.slots[8],null);
 });
 
+test('shelves accept potions and blocks and publish the exact icons and slots',t=>{
+  const {add,restart,store}=clients(t);
+  const player=add();
+  const stone='legacy:1:0';
+  for (const [index,key] of [stone,potionKey,splashPotion,bottleKey].entries()) {
+    assert.equal(player('inventory_give',a,{slot:index,key,count:index===0?12:1}).status,200);
+  }
+  const transfer=(cell,version,from,to,count)=>player('container_move',cell,{version,from,to,count});
+  for (const shelf of [c,potionShelf,genericShelf]) {
+    let {container}=player('container_open',shelf).output;
+    for (const [index,key] of [[1,potionKey],[2,splashPotion]]) {
+      const added=transfer(shelf,container.version,slot('inventory',index),slot('storage',index));
+      assert.equal(added.status,200);
+      assert.equal(added.output.container.slots[index].key,key);
+      const data=added.output.changes[0].object.data;
+      const field=containerSpec(store.getEdit(...shelf)).field;
+      assert.deepEqual(data[field].find(item=>item.Slot===index),{id:373,Damage:Number(key.split(':')[2]),Slot:index});
+      container=transfer(shelf,added.output.container.version,slot('storage',index),slot('inventory',index)).output.container;
+    }
+    const placed=transfer(shelf,container.version,slot('inventory',0),slot('storage',0),1);
+    assert.equal(placed.status,200);
+    assert.deepEqual(placed.output.container.slots[0],{key:stone,cell:stone,count:1});
+  }
+  const opened=player('container_open',potionShelf).output.container;
+  assert.equal(opened.slots[5].key,potionKey);
+  const take=transfer(potionShelf,opened.version,slot('storage',5),slot('inventory',4));
+  assert.equal(take.status,200);
+  assert.equal(take.output.inventory.slots[4].key,potionKey);
+  const bottle=transfer(potionShelf,take.output.container.version,slot('inventory',3),slot('storage',5));
+  assert.equal(bottle.status,200);
+  assert.equal(bottle.output.container.slots[5].key,bottleKey);
+  assert.equal(store.getEdit(...potionShelf).object.data.PotionInventory.find(item=>item.Slot===5).id,374);
+  restart();
+  assert.equal(player('container_read',potionShelf).output.container.slots[5].key,bottleKey);
+});
+
+test('chests and Jammy and RedPower drawers accept potions and mixed stacks',t=>{
+  const {add}=clients(t);
+  const player=add();
+  assert.equal(player('inventory_give',a,{slot:0,key:potionKey,count:1}).status,200);
+  assert.equal(player('inventory_give',a,{slot:1,key:'legacy:1:0',count:12}).status,200);
+  for (const cell of [a,d,cupboard,buffer]) {
+    const opened=player('container_open',cell).output.container;
+    const deposit=player('container_move',cell,{version:opened.version,from:slot('inventory',0),to:slot('storage',0)});
+    assert.equal(deposit.status,200);
+    assert.equal(deposit.output.container.slots[0].key,potionKey);
+    const blocks=player('container_move',cell,{version:deposit.output.container.version,from:slot('inventory',1),
+      to:slot('storage',1),count:2});
+    assert.equal(blocks.status,200);
+    assert.equal(blocks.output.container.slots[1].count,2);
+    const take=player('container_move',cell,{version:blocks.output.container.version,from:slot('storage',0),to:slot('inventory',0)});
+    assert.equal(take.status,200);
+    assert.equal(take.output.inventory.slots[0].key,potionKey);
+  }
+});
+
 test('Jammy and RedPower slots follow their native slot counts and storage metadata',()=>{
   assert.equal(containerSpec('legacy:200:4').size,6);
   assert.equal(containerSpec('legacy:201:6').size,9);
@@ -213,6 +276,51 @@ test('a newly placed chest starts empty and persists inventory added by a player
     from:slot('inventory',0),to:slot('storage',17)}).status,200);
   restart();
   assert.deepEqual(other('container_read',lower).output.container.slots[17].nbt,originalTag);
+});
+
+test('audit records exact movements at each chest half and keeps successive containers distinct',t=>{
+  const {add,restart,store}=clients(t);
+  const player=add();
+  const other=add();
+  const at=[-1,1,5];
+  const input={cell:'legacy:54:3',creative:true,against:{x:-1,y:0,z:5},hit:{x:-.5,y:1,z:5.5}};
+  const started=player('container_open',a).output.container;
+  const move=(version,from,to,extras={})=>player('container_move',a,{version,from,to,...extras});
+  const crossHalf=move(started.version,slot('storage',7),slot('storage',27+4),{requestId:'audit-cross-half'});
+  assert.equal(crossHalf.status,200);
+  assert.equal(move(started.version,slot('storage',7),slot('storage',27+4),{requestId:'audit-cross-half'}).replay,true);
+  assert.equal(other('container_move',a,{version:started.version,from:slot('storage',7),to:slot('inventory',0)}).status,409);
+  const fromOther=move(crossHalf.output.container.version,slot('storage',27+4),slot('inventory',0));
+  assert.equal(fromOther.status,200);
+  const [first]=store.audit.read(a).entries;
+  assert.deepEqual(store.audit.read(a).entries.map(row=>row.kind),['withdraw']);
+  assert.deepEqual(store.audit.read(b).entries.map(row=>[row.kind,row.slot]),[['deposit',4],['withdraw',4]]);
+  assert.deepEqual(first.item.nbt,originalTag);
+  assert.deepEqual(first.item.legacyNbt,{Extra:7});
+  assert.equal(first.item.name,'§5Книга');
+  assert.equal(first.player.uid,player.player);
+  assert.equal(first.item.count,1);
+
+  player.teleport({x:-.5,y:1,z:6.5});
+  const placed=player('place',at,input);
+  assert.equal(placed.status,200,JSON.stringify(placed.output));
+  let box=player('container_read',at).output.container;
+  const put=player('container_move',at,{version:box.version,from:slot('inventory',0),to:slot('storage',5)});
+  assert.equal(put.status,200);
+  const take=player('container_move',at,{version:put.output.container.version,from:slot('storage',5),to:slot('inventory',0)});
+  assert.equal(take.status,200);
+  const removed=player('remove',at,{expectedRevision:take.output.worldRevision});
+  assert.equal(removed.status,200,JSON.stringify(removed.output));
+  const replaced=player('place',at,{...input,expectedRevision:removed.output.worldRevision});
+  assert.equal(replaced.status,200,JSON.stringify(replaced.output));
+  restart();
+  const entries=store.audit.read(at).entries;
+  assert.deepEqual(entries.map(row=>row.kind),['place','deposit','withdraw','break','place']);
+  assert.ok(entries.slice(0,4).every(row=>row.container.id===entries[0].container.id && row.ownerUid===player.player));
+  assert.notEqual(entries[4].container.id,entries[0].container.id);
+  const latest=store.audit.read(at,{limit:2});
+  assert.deepEqual(latest.entries,entries.slice(3));
+  assert.deepEqual(store.audit.read(at,{before:latest.nextBefore}).entries,entries.slice(0,3));
 });
 
 test('staged chunks recover original inventories and publish only item frame tooltip text',t=>{

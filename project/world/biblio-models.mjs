@@ -1,3 +1,9 @@
+import {ATLAS_GRID,creativeIcon,itemShapeFor,tiles} from './geometry.mjs';
+import {creativeBlock} from './creative-blocks.mjs';
+import {microblockPartFromDamage} from './creative-items.mjs';
+import {mailboxId} from './mailbox.mjs';
+import {vanillaReleaseBlocks} from './vanilla-release.mjs';
+
 const ANGLES = {
   2248: 'deskAngle',
   2250: 'bookcaseAngle',
@@ -9,6 +15,7 @@ const ANGLES = {
 };
 
 const ITEM_SLOTS = {
+  2250: 'Inventory',
   2251: 'LabelInventory',
   2252: 'PotionInventory',
   2253: 'RackInventory',
@@ -17,6 +24,7 @@ const ITEM_SLOTS = {
 };
 
 const box = ([x0, y0, z0, x1, y1, z1]) => ({x0, y0, z0, x1, y1, z1});
+const releasedBlocks = new Set(vanillaReleaseBlocks.map(({key})=>key));
 
 function turn(x, z, angle) {
   switch (angle & 3) {
@@ -82,6 +90,7 @@ function itemSprite({uv}, [x, y, z], size, horizontal) {
 }
 
 function itemPlacement(id, angle, slot, item, items) {
+  if (id === 2250) return [[.11 + .111 * (slot % 8),slot < 8 ? .53125 : .03125,.35],.215];
   if (id === 2251) {
     const x = [0.5, 0.35, 0.65][slot];
     const centerOnly = slot === 0 && items.length === 1;
@@ -97,21 +106,43 @@ function itemPlacement(id, angle, slot, item, items) {
   return [angle > 3 ? [.5, .27 + blockOffset, .22] : [.45, .25, .73 + blockOffset], 1.2];
 }
 
+function terrainRect(tile) {
+  const u = tile % ATLAS_GRID, v = Math.floor(tile / ATLAS_GRID);
+  const inset = 1/64;
+  return [(u+inset)/ATLAS_GRID,(v+inset)/ATLAS_GRID,(u+1-inset)/ATLAS_GRID,(v+1-inset)/ATLAS_GRID];
+}
+
+function shelfItem(catalog, {id,Damage=0,Block,material}) {
+  const native = catalog.items?.[`${id}:${Damage}`];
+  if (native) return native;
+  const part=id===750 ? (Number.isInteger(material) ? {material} : microblockPartFromDamage(Damage)) : null;
+  if (part) return {family:'terrain',uv:terrainRect(creativeIcon({part}).tile)};
+  const key = `legacy:${id}:${Damage & 15}`;
+  if (id < 256 || Block || id===mailboxId || releasedBlocks.has(key) || creativeBlock(id,Damage & 15)) {
+    const [shape] = itemShapeFor(key);
+    if (shape?.solid && shape.mode === 'opaque' && shape.faces.every(tile=>tile>=0)) {
+      return {family:'terrain',faces:[2,3,4,5,0,1].map(side=>terrainRect(shape.faces[side]))};
+    }
+    const icon = creativeIcon({key});
+    return {family:'terrain',uv:terrainRect(icon.tile),tint:icon.tint};
+  }
+  return catalog.items?.[`${id}:0`] ?? {family:'terrain',uv:terrainRect(tiles.unknown)};
+}
+
 function displayContents(catalog, id, angle, data) {
   const items = data?.[ITEM_SLOTS[id]] ?? [];
   const surfaces = [];
   for (const stack of items) {
-    const item = catalog.items?.[`${stack.id}:${stack.Damage ?? 0}`];
-    if (!item) continue;
+    const item = shelfItem(catalog,stack);
     const [position, scale] = itemPlacement(id, angle, stack.Slot, item, items);
     if (!position.every(Number.isFinite)) continue;
-    if (item.faces) {
-      position[1] += id === 2255 && angle < 4 ? .043 : scale * .1;
-      surfaces.push(...itemCube(item, position, scale * .25));
-    } else {
-      const horizontal = id === 2255 && angle < 4;
-      position[1] += horizontal ? .043 : scale * .225;
-      surfaces.push(itemSprite(item, position, scale * .5, horizontal));
+    const horizontal = id === 2255 && angle < 4;
+    position[1] += item.faces ? (horizontal ? .043 : scale * .1) : (horizontal ? .043 : scale * .225);
+    const itemSurfaces = item.faces
+      ? itemCube(item,position,scale*.25)
+      : [itemSprite(item,position,scale*.5,horizontal)];
+    for (const surface of itemSurfaces) {
+      surfaces.push({...surface,family:item.family,tint:item.tint});
     }
   }
   return surfaces;
@@ -126,7 +157,8 @@ export function biblioFor(catalog, id, meta, data) {
   if (id === 2249 && meta >= 4) return {surfaces: [], collision, selection: collision};
   const groups = model.groups ?? {};
   const surfaces = id === 2255 && angle > 3 ? [...groups.wall] : [...model.surfaces];
-  if (id === 2250) {
+  const oldBookcase = id === 2250 && !Array.isArray(data?.Inventory);
+  if (oldBookcase) {
     for (const [field, prefix] of [['filledTopSlots', 'top'], ['filledBottomSlots', 'bottom']]) {
       for (let i = 1; i <= Math.min(data?.[field] ?? 0, 8); i++) surfaces.push(...groups[prefix + i]);
     }
@@ -147,6 +179,6 @@ export function biblioFor(catalog, id, meta, data) {
       surfaces.push(...(catalog.armor?.[`${item.id}:${color}`] ?? []));
     }
   }
-  surfaces.push(...displayContents(catalog, id, angle, data));
+  if (!oldBookcase) surfaces.push(...displayContents(catalog, id, angle, data));
   return {surfaces: surfaces.map(surface => rotateSurface(surface, angle)), collision, selection: collision};
 }

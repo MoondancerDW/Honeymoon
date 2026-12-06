@@ -12,6 +12,8 @@ import { RequestError } from './errors.mjs';
 import { createGame } from './game.mjs';
 import { createChat } from './chat.mjs';
 import { createAdminCommands } from './admin-commands.mjs';
+import {auditQuery} from './world-audit.mjs';
+import {createRestartableWorld,createWorldBackups} from './world-backups.mjs';
 import { connectionReport, createLoadLog, networkPlayerTag } from './load-log.mjs';
 import { startNetworkProbe } from './network-probe.mjs';
 import {diagnosticPagePattern,diagnosticTracePattern,loadPlayerDiagnostics,parsePlayerDiagnostics,
@@ -274,6 +276,7 @@ export function createHoneymoonServer({
   npcAdminKey,
   clock,
   afterCommit,
+  restoreBackup,
   allowRemoval = true,
   initialMode,
 } = {}) {
@@ -317,6 +320,8 @@ export function createHoneymoonServer({
     }
   }
   const creative = readCreativeCatalog(generated, project, models.biblio?.flatItems);
+  const auditNames=new Map(creative?.catalog.entries.map(({key,name})=>[key,name]));
+  const auditItemName=key=>auditNames.get(key) ?? auditNames.get(key.replace(/:\d+$/u,':0'));
   if (testRange) base=createTestRange({...creative,blockStates:base.catalog});
   const testNpcSource=testRange ? createTestRangeNpc(base) : undefined;
   const lod = !testRange && base.manifest.chunkPalettes ? loadLodAssets(generated,base.hash) : null;
@@ -360,7 +365,8 @@ export function createHoneymoonServer({
   try {
     game = createGame(base, store, withExtractedModels(geometry, models),
       {clock, allowRemoval, models, creativeBlocks:creative?.placeable, creativeItems:creative?.items, playerSize,playerPonyType,
-        survival,survivalChanged,persistPositions:!singlePlayer&&state!==':memory:'});
+        survival,survivalChanged,persistPositions:!singlePlayer&&state!==':memory:',auditItemName,
+        daylight:()=>({...worldTime.snapshot(),weather:worldTime.weather()}),npcPlateEntities:()=>npcs.plateEntities()});
   } catch (error) {
     store.close();
     throw error;
@@ -406,6 +412,7 @@ export function createHoneymoonServer({
     if (!online) {
       game.leaveSeat(player);
       game.clearLavaContact(player);
+      game.releaseTrappedViewer(player);
       npcs.leave(player);
     }
     try { if (!spectator) chat.playerStatus(profile,online,player); }
@@ -687,6 +694,10 @@ export function createHoneymoonServer({
     return value;
   }
 
+  const worldBackups=createWorldBackups({state,hash:base.hash,
+    schema:store.db.prepare('PRAGMA user_version').get().user_version,
+    isAdmin:access.isAdmin,isOwner:access.isOwner,checkpoint:game.checkpointPositions,restore:restoreBackup});
+  const readAudit=({coords,...options})=>store.audit.read(coords,options);
   const adminCommands=createAdminCommands({
     isAdmin:access.isAdmin,profiles:access.profiles,teleport:adminTeleport,
     toggleSpectator(actor,target) {
@@ -698,7 +709,7 @@ export function createHoneymoonServer({
       if (target!==actor) access.adminTarget(actor,target,true);
       return changePlayerMode(target,survival.isGame(target)?'creative':'game');
     },
-    setTime:updateWorldTime,getWeather:worldTime.weather,setWeather:updateWorldWeather,
+    setTime:updateWorldTime,getWeather:worldTime.weather,setWeather:updateWorldWeather,readAudit,
   });
 
   function sendNpcs(stream) {
@@ -926,6 +937,10 @@ export function createHoneymoonServer({
         }
         return json(response,200,panel);
       }
+      if (path==='/api/admin/world-audit' && method==='GET') {
+        if (!access.isAdmin(player)) throw new RequestError(403,'admin_required');
+        return json(response,200,readAudit(auditQuery(url.searchParams)));
+      }
       if (path==='/api/admin/uids' && method==='GET') return json(response,200,access.listUids(player));
       if (method==='POST' && (path==='/api/admin/profiles/race' || path==='/api/admin/profiles/size')) {
         if (!access.isAdmin(player)) throw new RequestError(403,'admin_required');
@@ -1084,13 +1099,18 @@ export function createHoneymoonServer({
         return json(response,200,output);
       }
       if (path==='/api/craft' && method==='POST' && survival.enabled) {
-        const {recipe,station,grid}=await readInput();
+        const {recipe,station,grid,options}=await readInput();
         if (!presence.onlineProfile(player)) throw new RequestError(409,'not_online');
-        const crafted=game.craft(player,recipe,station,grid);
+        const crafted=game.craft(player,recipe,station,grid,options);
         return json(response,200,grid===undefined?{inventory:crafted}:crafted);
       }
       if (path === '/api/chat' && method === 'POST') {
         const body = await readInput(MAX_CHAT_BODY);
+        const backupCommand=await worldBackups.execute(player,body?.text,job=>{
+          response.once('finish',()=>{response.off('close',job.cancel);void job.run();});
+          response.once('close',job.cancel);
+        });
+        if (backupCommand) return json(response,200,backupCommand);
         const command=await adminCommands.execute(player,body?.text);
         if (command) return json(response,200,command);
         if (game.isSpectator(player)) throw new RequestError(403,'spectator_action');
@@ -1481,6 +1501,7 @@ export function createHoneymoonServer({
   });
   const ownerServer=listener(true);
   const heartbeat = setInterval(() => {
+    store.audit.maintain();
     for (const stream of streams) {
       const {player,response}=stream;
       game.touch(player);
@@ -1575,8 +1596,8 @@ async function main() {
   const host = process.env.HOST ?? '127.0.0.1';
   const secure=process.env.HONEYMOON_SECURE_COOKIE==='1';
   const remote=secure||!isLoopback(host);
-  const app = createHoneymoonServer({
-    geometry,
+  const world=createRestartableWorld(restoreBackup=>createHoneymoonServer({
+    geometry,restoreBackup,
     generated: process.env.HONEYMOON_GENERATED && resolve(process.env.HONEYMOON_GENERATED),
     state: process.env.HONEYMOON_STATE && resolve(process.env.HONEYMOON_STATE),
     secure,
@@ -1586,12 +1607,13 @@ async function main() {
     inviteRequired:remote||process.env.HONEYMOON_INVITE_REQUIRED==='1',
     ownerOnPrimary:!remote,
     initialMode:'game',
-  });
+  }));
+  const {app}=world;
   if (app.game.conflicts.length) console.log(JSON.stringify({ rebaseConflicts: app.game.conflicts }, null, 2));
   const port = Number(process.env.PORT ?? 4173);
   app.server.listen(port, host, () => console.log(`Lilium Moonlight http://${host}:${app.server.address().port}`));
   if (remote) app.ownerServer.listen(0,'127.0.0.1',()=>console.log(`Owner http://127.0.0.1:${app.ownerServer.address().port}/`));
-  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => { await app.close(); });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, async () => { await world.close(); });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

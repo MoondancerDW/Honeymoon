@@ -442,8 +442,11 @@ function precise({indices, light, objects, microblocks, sculpted, logged, connec
         if (model) {
           const shade = light[at];
           for (const surface of uniqueModelFaces(model.surfaces)) {
-            const mode = `${model.family}:${surface.mode ?? 'cutout'}`;
-            modelQuad(layers[mode] ??= layer(), surface, origin, shade);
+            const family = surface.family ?? model.family;
+            const material = surface.mode ?? 'cutout';
+            const terrain = family === 'terrain';
+            const mode = terrain ? material : `${family}:${material}`;
+            modelQuad(layers[mode] ??= layer(), surface, origin, shade, terrain ? ATLAS_GRID / atlasRows : 1);
           }
           continue;
         }

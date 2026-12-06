@@ -1,3 +1,5 @@
+import {releaseBlock} from './vanilla-release.mjs';
+
 const CHEST_START = 3660;
 const OPEN_CHEST_START = 3744;
 const YAW = {2: Math.PI, 3: 0, 4: -Math.PI / 2, 5: Math.PI / 2};
@@ -9,15 +11,15 @@ const PARTNER_OFFSETS = {
   5: [[0, 0, -1], [0, 0, 1]],
 };
 
-function isChest(cell) {
-  return (typeof cell === 'string' ? cell : cell?.key)?.startsWith('legacy:54:');
+function isChest(id, cell) {
+  return (typeof cell === 'string' ? cell : cell?.key)?.startsWith(`legacy:${id}:`);
 }
 
 export function chestCollision(id, neighbors) {
   const bounds = [1 / 16, 0, 1 / 16, 15 / 16, 14 / 16, 15 / 16];
-  if (id === 54 && neighbors) {
+  if ((id===54 || id===releaseBlock.trappedChest) && neighbors) {
     // BlockChest updates its collision bounds from the facing tile in this order.
-    const direction = DIRECTIONS.findIndex(offset => isChest(neighbors(...offset)));
+    const direction = DIRECTIONS.findIndex(offset => isChest(id,neighbors(...offset)));
     if (direction >= 0) bounds[[2, 5, 0, 3][direction]] = direction % 2;
   }
   return bounds;
@@ -34,8 +36,8 @@ function tiltLid([x0, y0, z0, x1, y1, z1]) {
 
 export function chestShape(id, meta, cell, neighbors, box) {
   const partners = PARTNER_OFFSETS[meta] ?? PARTNER_OFFSETS[3];
-  const adjacent = id === 54 && neighbors ? partners.map(offset => neighbors(...offset)) : [];
-  const half = adjacent.findIndex(isChest);
+  const adjacent = (id===54 || id===releaseBlock.trappedChest) && neighbors ? partners.map(offset => neighbors(...offset)) : [];
+  const half = adjacent.findIndex(cell=>isChest(id,cell));
   const variant = id === 130 ? 1 : half < 0 ? 0 : 2 + half;
   const start = CHEST_START + variant * 18;
   const opened = openedChest(cell) || (half >= 0 && openedChest(adjacent[half]));
@@ -56,6 +58,7 @@ export function chestShape(id, meta, cell, neighbors, box) {
   return [
     box([x0, 0, 1 / 16, x1, 10 / 16, 15 / 16], faces(0), options),
     box(opened ? tiltLid(lid) : lid, faces(1), options),
-    box(opened ? tiltLid(lock) : lock, faces(2), {...options, solid: false}),
+    box(opened ? tiltLid(lock) : lock, faces(2), {...options,solid:false,
+      ...(id===releaseBlock.trappedChest&&{tint:0xe37c6c})}),
   ];
 }

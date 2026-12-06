@@ -57,7 +57,7 @@ try {
   assert.equal(owner.status(),200,await owner.text());
   const {playerId}=await owner.json();
   const supplies=[[birchLog,1],[oak,8],[cobble,3],[pumpkin,1],[sugar,3],[egg,2],[wheat,3],
-    [milk,1],[milk,1],[milk,1],[marble,3],[saw,1],[photoLeft,1],[photoRight,1],[oakSlab,3]];
+    [milk,1],[milk,1],[milk,1],[marble,3],[saw,1],[photoLeft,1],[photoRight,1],[oakSlab,3],['creative:338:0',9]];
   for (const [index,[key,count]] of supplies.entries()) {
     const grant=app.game.action(playerId,{requestId:randomUUID(),type:'inventory_give',slot:9+index,key,count});
     assert.equal(grant.status,200,JSON.stringify(grant.output));
@@ -148,6 +148,21 @@ try {
     assert.equal((await response.json()).error,errorCode);
     assert.deepEqual(snapshot(),slots);
   }
+  async function recipeReply(click) {
+    const [reply]=await Promise.all([
+      page.waitForResponse(response=>response.url()===url+'api/craft'&&response.request().method()==='POST',{timeout:12_000}),
+      click(),
+    ]);
+    assert.equal(reply.status(),200,await reply.text());
+    const request=reply.request().postDataJSON();
+    assert.deepEqual([request.station.x,request.station.y,request.station.z],bench);
+    const before=slots;
+    const body=await reply.json();
+    slots=body.inventory.slots;
+    assert.deepEqual(snapshot(),slots);
+    await page.waitForFunction(()=>document.getElementById('craft-error').textContent==='Готово');
+    return {before,request,body};
+  }
 
   await page.goto(url,{waitUntil:'domcontentloaded'});
   await waitForGame();
@@ -169,6 +184,18 @@ try {
   await page.locator('#craft-close').click();
   await waitForGame();
   await table();
+  assert.equal(await page.locator('#craft-grid [aria-label="Инвентарь игрока"] button').count(),27);
+  assert.equal(await page.locator('#craft-grid [aria-label="Панель быстрого доступа"] button').count(),9);
+  const cobbleSlot=slots.findIndex(stack=>stack?.key===cobble);
+  const freeHotbar=slots.findIndex((stack,slot)=>!stack&&slot<9);
+  await inventory(cobbleSlot).click();
+  const [inventoryReply]=await Promise.all([
+    page.waitForResponse(response=>response.url()===url+'api/action'&&response.request().postDataJSON()?.type==='inventory_move'),
+    inventory(freeHotbar).click(),
+  ]);
+  assert.equal(inventoryReply.status(),200,await inventoryReply.text());
+  slots=(await inventoryReply.json()).inventory.slots;
+  assert.equal(slots[freeHotbar].key,cobble);
   await craft('mirrored and shifted stone axe',[null,cobble,cobble,null,sticks,cobble,null,sticks,null],'creative:275:0');
   assert.equal(quantity(cobble),0);
   await craft('shapeless pumpkin pie',[sugar,null,null,null,null,egg,null,pumpkin,null],'creative:400:0');
@@ -180,7 +207,59 @@ try {
   assert.equal(slots.find(stack=>stack?.key==='creative:354:0')?.cell,'legacy:92:0');
   results.checks.push({emptyBuckets:quantity(bucket)});
 
-  await craft('Chisel marble slabs',[null,null,null,marble,marble,marble,null,null,null],'legacy:2763:0',6);
+  await page.locator('#craft-tab-recipes').click();
+  assert.equal(await page.locator('#craft-tab-recipes').getAttribute('aria-selected'),'true');
+  await page.locator('[data-craft-category="chisel"]').click();
+  const search=page.getByRole('searchbox',{name:'Поиск рецептов'});
+  await search.fill('2763:0');
+  const marbleRecipe=page.locator('[data-craft-recipe-output="legacy:2763:0"]');
+  await marbleRecipe.locator('canvas').waitFor({state:'visible'});
+  assert.ok((await marbleRecipe.innerText()).trim());
+  await marbleRecipe.click();
+  const contrast=await marbleRecipe.evaluate(button=>{
+    function luminance(color) {
+      const channels=color.match(/\d+/g).slice(0,3).map(Number).map(value=>value/255)
+        .map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4);
+      return channels[0]*.2126+channels[1]*.7152+channels[2]*.0722;
+    }
+    const style=getComputedStyle(button);
+    const colors=[luminance(style.color),luminance(style.backgroundColor)];
+    return (Math.max(...colors)+.05)/(Math.min(...colors)+.05);
+  });
+  assert.ok(contrast>=4.5,'recipe title has legible contrast');
+  await page.screenshot({path:join(output,'workbench-recipe-book.png')});
+  await page.setViewportSize({width:390,height:780});
+  const mobileDialog=await page.locator('#craft-menu').boundingBox();
+  assert.ok(mobileDialog.x>=0&&mobileDialog.x+mobileDialog.width<=390);
+  assert.ok(await marbleRecipe.isVisible());
+  await page.screenshot({path:join(output,'workbench-recipe-phone.png')});
+  await page.setViewportSize({width:1000,height:640});
+  await page.locator('#craft-recipe-prepare').click();
+  assert.equal(await page.locator('#craft-tab-grid').getAttribute('aria-selected'),'true');
+  assert.equal(await result.locator('.stack-count').textContent(),'6');
+  const slab=await recipeReply(()=>result.click());
+  assert.equal(slab.request.recipe,undefined);
+  assert.equal(slab.request.grid.filter(Boolean).length,3);
+  assert.equal(quantity('legacy:2763:0')-quantity('legacy:2763:0',slab.before),6);
+
+  await page.locator('#craft-tab-recipes').click();
+  await page.locator('[data-craft-category="all"]').click();
+  await search.fill('339:0');
+  await page.locator('[data-craft-recipe-output="creative:339:0"]').click();
+  const readyPaper=await recipeReply(()=>page.locator('#craft-recipe-make').click());
+  assert.equal(readyPaper.request.recipe,undefined);
+  assert.equal(readyPaper.request.grid.filter(Boolean).length,3);
+  assert.equal(quantity('creative:339:0')-quantity('creative:339:0',readyPaper.before),3);
+  assert.equal(quantity('creative:338:0'),6);
+  await page.locator('#craft-tab-grid').click();
+  await page.locator('#craft-grid-result:enabled').waitFor({state:'visible'});
+  const repeated=await recipeReply(()=>result.click({modifiers:['Shift']}));
+  assert.deepEqual(repeated.request.options,{retain:true,repeat:true});
+  assert.equal(repeated.body.crafted,2);
+  assert.equal(quantity('creative:339:0')-quantity('creative:339:0',repeated.before),6);
+  assert.equal(quantity('creative:338:0'),0);
+  results.checks.push({standardSlots:[9,27,9],inventoryMove:'storage to hotbar',recipeBook:['Chisel marble slabs','Paper'],
+    autofill:true,phoneWidth:390,recipeTitleContrast:contrast,repeated:repeated.body.crafted});
   assert.equal(quantity(marble),0);
   await craft('saved world photo',[null,null,null,null,null,null,null,photoLeft,photoRight],'creative:5712:0');
   assert.equal(quantity(photoLeft)+quantity(photoRight),0);

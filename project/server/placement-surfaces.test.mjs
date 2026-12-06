@@ -9,6 +9,11 @@ const unsupportedMaterials=['legacy:51:0','legacy:9:0','legacy:11:0',flower];
 const fixture=new Map([
   ['10,1,8',flower],
   ['8,1,12','legacy:44:0'],
+  ['11,1,10',stone],
+  ['11,2,10',stone],
+  ['10,2,10',stone],
+  ['12,0,9','legacy:20:0'],
+  ['6,2,10','legacy:31:1'],
 ]);
 const normalSurface={x:8,y:0,z:10}, noSurface={x:10,y:1,z:8};
 
@@ -79,6 +84,41 @@ test('adjacent doors face the player with their hinges on opposing outer edges',
   for (const [x,hinge] of [[7,0],[8,1]]) {
     const result=place(x);
     assert.equal(result.status,200,JSON.stringify(result.output));
-    assert.deepEqual(result.output.changes.map(cell=>cell.cell),['legacy:64:1',`legacy:64:${8|hinge}`]);
+    const [lower,upper]=result.output.changes.map(cell=>cell.cell);
+    assert.deepEqual([lower,upper],['legacy:64:3',`legacy:64:${8|hinge}`]);
+    const [leaf]=geometry.collisionFor('legacy:64:7',()=>upper);
+    assert.equal(hinge?leaf.x1:leaf.x0,hinge?1:0);
   }
+});
+
+test('doors require floor placement and adequate room and adopt the four native facings',async t=>{
+  for (const [yaw,meta] of [[0,3],[Math.PI/2,2],[Math.PI,1],[-Math.PI/2,0]]) {
+    await t.test(`orientation ${meta}`,t=>{
+      const action=sandbox(t);
+      const result=action({type:'place',x:8,y:1,z:10,against:normalSurface,expectedRevision:0,cell:door,yaw,
+        requestId:`door-facing-${meta}`});
+      assert.equal(result.status,200,JSON.stringify(result.output));
+      assert.equal(result.output.changes[0].cell,`legacy:64:${meta}`);
+    });
+  }
+  const action=sandbox(t);
+  const place=(x,y,z,against,requestId)=>action({type:'place',x,y,z,against,expectedRevision:0,cell:door,yaw:0,requestId,
+    hit:against.y<y?{x:x+.5,y:y===2?1.5:y,z:z+.5}:{x:against.x,y:y+.5,z:z+.5}});
+  assert.equal(place(8,2,12,{x:8,y:1,z:12},'door-bottom-slab').output.error,'missing_support');
+  assert.equal(place(12,1,9,{x:12,y:0,z:9},'door-glass-floor').output.error,'missing_support');
+  assert.equal(place(10,1,10,{x:10,y:0,z:10},'door-no-headroom').output.error,'occupied');
+  assert.equal(place(10,1,10,{x:11,y:1,z:10},'door-side-mount').output.error,'invalid_mount_face');
+  const clearance=place(6,1,10,{x:6,y:0,z:10},'door-soft-headroom');
+  assert.equal(clearance.status,200,JSON.stringify(clearance.output));
+  assert.deepEqual(clearance.output.changes.map(change=>change.cell),['legacy:64:3','legacy:64:8']);
+});
+
+test('placing toward a solid jamb puts the door hinge against it',t=>{
+  const action=sandbox(t);
+  const result=action({type:'place',x:11,y:1,z:9,against:{x:11,y:0,z:9},expectedRevision:0,cell:door,
+    yaw:Math.PI/2,hit:{x:11.5,y:1,z:9.5},requestId:'door-solid-jamb'});
+  assert.equal(result.status,200,JSON.stringify(result.output));
+  assert.deepEqual(result.output.changes.map(cell=>cell.cell),['legacy:64:2','legacy:64:8']);
+  const [leaf]=geometry.collisionFor('legacy:64:6',()=>result.output.changes[1].cell);
+  assert.equal(leaf.z1,1);
 });

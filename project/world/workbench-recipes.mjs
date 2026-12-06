@@ -1,10 +1,14 @@
-import {createWorkbenchMatcher} from './crafting-catalog.mjs';
+import {adaptVanillaWorkbench,createWorkbenchMatcher} from './crafting-catalog.mjs';
+import {mailboxRecipe} from './mailbox.mjs';
 import {modWorkbenchData} from './mod-workbench-data.mjs';
 import {vanillaWorkbenchData} from './vanilla-workbench-data.mjs';
 import {matchVanillaWorkbenchSpecial,vanillaWorkbenchRemainder} from './vanilla-workbench-special.mjs';
+import {releaseRecipeKey} from './vanilla-release.mjs';
+import {vanillaReleaseRecipes} from './vanilla-release-recipes.mjs';
 
-export const matchWorkbench=createWorkbenchMatcher({vanilla:vanillaWorkbenchData,mods:modWorkbenchData,
-  special:matchVanillaWorkbenchSpecial,remainder:vanillaWorkbenchRemainder});
+export const releaseWorkbenchRecipes=adaptVanillaWorkbench(vanillaReleaseRecipes,releaseRecipeKey);
+export const matchWorkbench=createWorkbenchMatcher({vanilla:vanillaWorkbenchData,mods:[mailboxRecipe,...modWorkbenchData],
+  additions:releaseWorkbenchRecipes,special:matchVanillaWorkbenchSpecial,remainder:vanillaWorkbenchRemainder});
 
 const block=(block,count,name,meta)=>({block,count,name,...(meta!==undefined&&{meta})});
 const item=(id,count,name,damage=0)=>({key:`creative:${id}:${damage}`,count,name});

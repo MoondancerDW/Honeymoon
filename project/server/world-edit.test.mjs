@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createWorldEdit,worldEditBlockLimit} from './world-edit.mjs';
+import {mailboxKey,mailboxType} from '../world/mailbox.mjs';
 
 const point=(x,y=65,z=0)=>({x,y,z});
 const cell=(position,key,metadata={})=>({...position,cell:key,object:null,...metadata});
@@ -72,6 +73,26 @@ test('clipboard preserves metadata, waterlogging, multipart and voxels relative 
   assert.equal(read(point(22)).cell,null);
   move(point(1000));
   assert.throws(()=>command('//paste'),{code:'outside_playable_area'});
+});
+
+test('WorldEdit copies mailbox orientation without duplicating mail and preserves ordinary chest contents',()=>{
+  const {put,select,move,command,read}=fixture();
+  const mail=[{id:387,Count:1,Slot:0,tag:{title:'Private letter'}}];
+  put(cell(point(11),mailboxKey,{object:{type:mailboxType,position:[11,65,0],key:'tile:11:65:0',data:{Rot:3,Mail:mail}}}));
+  put(cell(point(12),'legacy:54:0',{object:{type:'Chest',position:[12,65,0],key:'tile:12:65:0',data:{Items:mail}}}));
+  select(1,point(11));select(2,point(12));
+  command('//copy');
+  assert.throws(()=>command('//paste'),{code:'mailbox_not_empty'});
+  assert.throws(()=>command('//set 2'),{code:'mailbox_not_empty'});
+  assert.deepEqual(read(point(12)).object.data.Items,mail);
+  move(point(20));
+  assert.equal(command('//paste').changed,2);
+  assert.deepEqual(read(point(11)).object.data.Mail,mail);
+  assert.deepEqual(read(point(21)).object.data,{Rot:3});
+  assert.deepEqual(read(point(22)).object.data.Items,mail);
+  select(1,point(21));select(2,point(22));
+  assert.equal(command('//replace 4094 1').changed,1);
+  assert.equal(read(point(21)).cell,stone);
 });
 
 test('bounded region and air masks reject invalid commands and preserve nonlegacy sculptures',()=>{

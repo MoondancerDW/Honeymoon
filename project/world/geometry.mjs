@@ -11,9 +11,12 @@ import {campfireMesh} from './campfire-model.mjs';
 import {railShape} from './rail-models.mjs';
 import {creativeBlock} from './creative-blocks.mjs';
 import {carpentryModel} from './carpentry-model.mjs';
-import {pottedPlantKey} from './decorative-blocks.mjs';
+import {flowerPot,pottedPlantKey,releasedPlantInPot} from './decorative-blocks.mjs';
 import {isChiselStair} from './placement-heading.mjs';
 import {isCandle,isTwilightCritter} from './placement-lighting.mjs';
+import {mailboxKey} from './mailbox.mjs';
+import {doorIds,doorTint,isDoor} from './doors.mjs';
+import {releaseBlock,releaseDyeTint,releaseWoodTint} from './vanilla-release.mjs';
 
 export const ATLAS_GRID = 64;
 export const TILE_SIZE = 16;
@@ -76,7 +79,8 @@ const GLASS = { mode: 'cutout' };
 const GROUND_DECOR = { solid: false };
 const LIGHT = { emissive: true };
 const STAIRS = { 53: 4, 67: 16, 108: 7, 109: 54, 114: 224, 128: stoneSlab[1],
-  134: 198, 135: 214, 136: 199, 3247: tiles.cloud + 36 };
+  134: 198, 135: 214, 136: 199, 3247: tiles.cloud + 36, [releaseBlock.quartzStairs]:22,
+  [releaseBlock.acaciaStairs]:214,[releaseBlock.darkOakStairs]:198 };
 const isCottonStair = id => id >= 4035 && id <= 4050;
 const stairTiles = (id,meta=0) => isCottonStair(id) ? wool[id - 4035] : STAIRS[id] ??
   (isChiselStair(id) ? creativeBlock(id,meta&8)?.[0] : undefined);
@@ -163,6 +167,30 @@ function turnedBox(bounds, faceTiles, quarterTurns, options) {
   return box(rotateBounds(bounds, quarterTurns), rotateFaces(faceTiles, quarterTurns), options);
 }
 
+const mailboxFinish = {post:4, wall:4, cap:199, edge:2868, fitting:341, dark:116};
+const mailboxPieces = [
+  [[13,0,13,19,2,19],mailboxFinish.edge],
+  [[14,2,14,18,18,18],mailboxFinish.post],
+  [[12,18,12,20,20,20],mailboxFinish.edge],
+
+  [[6,20,8,26,22,24],mailboxFinish.edge],
+  [[6,22,8,8,30,24],mailboxFinish.wall],
+  [[24,22,8,26,30,24],mailboxFinish.wall],
+  [[8,22,8,24,30,10],faceMaterial(mailboxFinish.wall,5,mailboxFinish.dark)],
+
+  // Four boards surround a real opening on the front (+Z).
+  [[8,22,22,24,24,24],mailboxFinish.wall],
+  [[8,27,22,24,30,24],mailboxFinish.wall],
+  [[8,24,22,10,27,24],mailboxFinish.wall],
+  [[22,24,22,24,27,24],mailboxFinish.wall],
+  [[13,22.25,24,19,23.5,24.5],mailboxFinish.fitting,{uv:'box',solid:false}],
+
+  [[4,30,6,28,31,26],mailboxFinish.edge],
+  [[4,31,6,28,32,26],mailboxFinish.cap],
+];
+const mailboxShapes = Array.from({length:4},(_,turns)=>mailboxPieces.map(([bounds,tile,options])=>
+  turnedBox(bounds.map(point=>point/32),tile,turns,options)));
+
 function wallPlate(meta, width, y0, y1, depth, tile, options = GROUND_DECOR) {
   const turn = { 2: 0, 3: 2, 4: 1, 5: 3 }[meta] ?? 0;
   const halfGap = (1 - width) / 2;
@@ -189,7 +217,9 @@ function sandstone(meta) {
 function stairs(id, meta, neighbors) {
   const inverted = Boolean(meta & 4);
   const faceTiles = stairTiles(id,meta);
-  const options = id >= 2824 && id <= 2831 ? {mode:'blend'} : DEFAULT;
+  const options = id >= 2824 && id <= 2831 ? {mode:'blend'} :
+    id===releaseBlock.acaciaStairs || id===releaseBlock.darkOakStairs
+      ? {tint:releaseWoodTint[Number(id===releaseBlock.darkOakStairs)]} : DEFAULT;
   const orientation = meta & 3;
   const direction = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]][orientation];
   const back = direction.map(value => -value);
@@ -227,8 +257,9 @@ function stairs(id, meta, neighbors) {
 function door(id, meta, neighbors) {
   const upper = Boolean(meta & 8);
   const peer = unpack(neighbors?.(0, upper ? -1 : 1, 0));
-  const lowerMeta = upper && peer[0] === id ? peer[1] : meta;
-  const upperMeta = upper ? meta : peer[0] === id ? peer[1] : 0;
+  const paired = peer[0] === id && peer[1] < 16 && Boolean(peer[1] & 8) !== upper;
+  const lowerMeta = upper && paired ? peer[1] : meta;
+  const upperMeta = upper ? meta : paired ? peer[1] : 0;
   const closed = lowerMeta & 3;
   const open = Boolean(lowerMeta & 4);
   const hinge = Boolean(upperMeta & 1);
@@ -242,16 +273,17 @@ function door(id, meta, neighbors) {
   }
   const faces = [tile, tile, tile, tile, tile, tile];
   if (upper) for (const face of [0, 1, 4, 5]) faces[face] -= 16;
-  return [box(rotateBounds([0, 0, 0, 0.1875, 1, 1], -edge), faces, { mode: 'cutout', mirrorFaces })];
+  return [box(rotateBounds([0, 0, 0, 0.1875, 1, 1], -edge), faces, {mode:'cutout',mirrorFaces,tint:doorTint(id)})];
 }
 
 const horizontalFaces = [0, 1, 4, 5];
-const isPane = id => id === 101 || id === 102 || id === 2802 || id === 2803;
+const isPane = id => id === 101 || id === 102 || id === 2802 || id === 2803 || id===releaseBlock.stainedPane;
 const isFence = id => id === 85 || id === 113;
 const fenceTile = id => id === 113 ? 224 : 4;
 const wallTile = meta => meta === 1 ? 36 : 16;
-const paneFace = id => id === 102 ? 49 : 85;
-const paneEdge = id => id === 102 ? 148 : 85;
+const glassPane = id => id===102 || id===releaseBlock.stainedPane;
+const paneFace = id => glassPane(id) ? 49 : 85;
+const paneEdge = id => glassPane(id) ? 148 : 85;
 const fullCarving = cell => isSolidFullVoxels(cell?.voxels);
 
 function barrierLinks(id, neighbors) {
@@ -260,7 +292,7 @@ function barrierLinks(id, neighbors) {
     const cell = neighbors?.(...FACES[face]);
     const [other] = unpack(cell);
     return other === id || fullCarving(cell) || (pane
-      ? other === 20 || paneOpaqueBlocks.has(other)
+      ? other === 20 || other===releaseBlock.stainedGlass || glassPane(id) && glassPane(other) || paneOpaqueBlocks.has(other)
       : other === 107 || fenceCubes.has(other));
   });
 }
@@ -319,7 +351,7 @@ function pane(id, neighbors, meta = 0) {
   const body = captured?.[4] ?? paneFace(id), edge = captured?.[3] ?? paneEdge(id);
   const arms = paneArms(paneLinks(id, neighbors));
   const result = [];
-  const options = {mode: 'pane', solid: false};
+  const options = {mode:'pane',solid:false,...(id===releaseBlock.stainedPane&&{tint:releaseDyeTint[meta]})};
   for (const [axis, [begin, end]] of arms.entries()) {
     if (begin === end) continue;
     const faces = axis === 0 ? [-1, -1, -1, -1, body, body] : [body, body, -1, -1, -1, -1];
@@ -800,7 +832,7 @@ export function standingSignMesh(cell) {
 
 export function chestMesh(cell, neighbors) {
   const [id, meta] = unpack(cell);
-  return id === 54 || id === 130 ? chestShape(id, meta, cell, neighbors, box) : null;
+  return id===54 || id===130 || id===releaseBlock.trappedChest ? chestShape(id,meta,cell,neighbors,box) : null;
 }
 
 export function sourceAtlasModel(cell) {
@@ -1104,7 +1136,111 @@ function tripwire(meta, neighbors) {
   });
 }
 
+const releaseFlowers = [
+  [12,0xff806d],[12,0x71a1fa],[12,0xc58bfb],[13,0xe9f2ff],[12,0xfc6f6a],[12,0xffb873],
+  [13,0xfff8f0],[12,0xffb3dd],[13,0xfff8e3],
+];
+const releaseTallPlants = [[13,0xffd350],[12,0xd78de8],[39,WARM_GRASS],
+  [39,0x6bb049],[12,0xff7c7f],[12,0xffb6cc]];
+const releaseBlockIds = new Set(Object.values(releaseBlock));
+
+function releasedShape(id,meta,neighbors) {
+  const type=releaseBlock;
+  const material=[214,198][meta&1], wood={tint:releaseWoodTint[meta&1]};
+  switch (id) {
+    case type.trappedChest: return [box(chestCollision(id,neighbors),3660)];
+    case type.lightPlate:
+    case type.heavyPlate: return [box([.0625,0,.0625,.9375,meta?.03125:.0625,.9375],
+      id===type.lightPlate?23:22,GROUND_DECOR)];
+    case type.comparator:
+    case type.poweredComparator: {
+      const active=id===type.poweredComparator;
+      const posts=[[.25,.25],[.75,.25],[.5,.75]].map(([x,z],i)=>turnedBox([
+        x-.0625,.125,z-.0625,x+.0625,i===2&&!(meta&4)?.25:.4375,z+.0625,
+      ],active&&(i<2||meta&4)?99:115,-(meta&3),GROUND_DECOR));
+      return [box([0,0,0,1,.125,1],topSides(5,22),GROUND_DECOR),...posts];
+    }
+    case type.daylight: return [box([0,0,0,1,.375,1],topSides(4,49),{uv:'box'})];
+    case type.redstone: return uniform(213,{tint:0xd54d43});
+    case type.quartzOre: return uniform(33,{tint:0xbc7565});
+    case type.hopper: {
+      const facing=meta&7;
+      const outlet=({2:[.375,.25,0,.625,.5,.5],3:[.375,.25,.5,.625,.5,1],
+        4:[0,.25,.375,.5,.5,.625],5:[.5,.25,.375,1,.5,.625]})[facing] ??
+        [.375,0,.375,.625,.25,.625];
+      return [
+        box([0,.625,0,1,1,.125],33),box([0,.625,.875,1,1,1],33),
+        box([0,.625,.125,.125,1,.875],33),box([.875,.625,.125,1,1,.875],33),
+        box([0,.625,.125,1,.75,.875],33),box([.25,.25,.25,.75,.625,.75],22),box(outlet,22),
+      ];
+    }
+    case type.quartz: {
+      const faces=topSides(meta===1?101:meta>=2?62:22,22);
+      if (meta===3 || meta===4) {
+        const [a,b]=meta===3?[0,1]:[4,5];
+        faces[a]=faces[b]=22;
+        faces[2]=faces[3]=62;
+      }
+      return uniform(faces,{tint:0xfff5e4});
+    }
+    case type.activatorRail: return [railShape(id,meta)];
+    case type.dropper: return uniform(faceMaterial(topSides(45,62),
+      [2,3,4,5,0,1][meta&7]??5,46),{tint:0xd3cacc});
+    case type.stainedClay: return uniform(72,{tint:releaseDyeTint[meta]});
+    case type.hay: {
+      const ends=meta&12;
+      const faces=Array(6).fill(176);
+      const pair=ends===4?[0,1]:ends===8?[4,5]:[2,3];
+      for (const face of pair) faces[face]=18;
+      return uniform(faces,{tint:0xf2cc51});
+    }
+    case type.carpet: return [box([0,0,0,1,1/16,1],wool[meta])];
+    case type.hardenedClay: return uniform(72,{tint:0xc38b73});
+    case type.coal: return uniform(37,{tint:0x5d5855});
+    case type.packedIce: return uniform(67,{tint:0xb6d6ff});
+    case type.stainedGlass: return uniform(49,{mode:'blend',tint:releaseDyeTint[meta]});
+    case type.stainedPane: return pane(id,neighbors,meta);
+    case type.leaves: return uniform(meta&1?52:196,{mode:'cutout',tint:meta&1?0x659947:0x82ad5a});
+    case type.log: return uniform(log((meta&12)|(meta&1?1:3)),wood);
+    case type.planks:
+    case type.doubleWoodSlab: return uniform(material,wood);
+    case type.woodSlab:
+    case type.quartzSlab: {
+      const bottom=meta&8?.5:0;
+      return [box([0,bottom,0,1,bottom+.5,1],id===type.woodSlab?material:22,
+        id===type.woodSlab?wood:{tint:0xfff5e4})];
+    }
+    case type.doubleQuartzSlab: return uniform(22,{tint:0xfff5e4});
+    case type.sapling: return cross(meta&1?15:30,.8,meta&1?0x699a48:0x96a953);
+    case type.redSand: return uniform(18,{tint:0xdd955f});
+    case type.flower: {
+      const [tile,tint]=releaseFlowers[meta]??releaseFlowers[0];
+      return cross(tile,.82,tint);
+    }
+    case type.tallPlant: {
+      const [other,lower]=unpack(neighbors?.(0,-1,0));
+      const variant=meta&8&&other===id?lower&7:meta&7;
+      const [tile,tint]=releaseTallPlants[variant]??releaseTallPlants[0];
+      return meta&8 ? cross(tile,1,tint) : cross(39,1,WARM_GRASS);
+    }
+    case type.infestedBrick: return uniform(stoneBrick[meta-2]??54);
+    case type.dirt: return uniform(meta===2?topSides(2,77,2):2,{tint:0xbd9a76});
+  }
+}
+
+function flowerPotShape(plant) {
+  return [box([.3125,0,.3125,.6875,.375,.6875],186),
+    ...(plant ? shapeFor(plant).map(part=>({...part,solid:false,
+      x0:.25+part.x0*.5,x1:.25+part.x1*.5,z0:.25+part.z0*.5,z1:.25+part.z1*.5,
+      y0:.31+part.y0*.64,y1:.31+part.y1*.64})) : [])];
+}
+
 function vanillaShape(id, meta, neighbors) {
+  if (releaseBlockIds.has(id)) {
+    const addition=releasedShape(id,meta,neighbors);
+    if (addition) return addition;
+  }
+  if (isDoor(id)) return door(id,meta,neighbors);
   if (id === 1527) {
     const sourceSides = [4,5,0,1,2,3];
     const textures = [4198,5758,5759];
@@ -1199,8 +1335,6 @@ function vanillaShape(id, meta, neighbors) {
     case 60: return [box([0, 0, 0, 1, 0.9375, 1], topSides(2, meta > 0 ? 86 : 87))];
     case 63:
     case 68: return signGeometry(meta, id === 68);
-    case 64:
-    case 71: return door(id, meta, neighbors);
     case 65: return [wallPlate(meta, 1, 0, 1, 0.125, 83, { mode: 'cutout', solid: false, climbable: true })];
     case 69: {
       const side = meta & 7;
@@ -1302,13 +1436,7 @@ function vanillaShape(id, meta, neighbors) {
       box(CUBE, 49, GLASS),
       box([.1875, .1875, .1875, .8125, .875, .8125], 41),
     ];
-    case 140: {
-      const plant=pottedPlantKey(meta);
-      return [box([.3125,0,.3125,.6875,.375,.6875],186),
-        ...(plant ? shapeFor(plant).map(part=>({...part,solid:false,
-          x0:.25+part.x0*.5,x1:.25+part.x1*.5,z0:.25+part.z0*.5,z1:.25+part.z1*.5,
-          y0:.31+part.y0*.64,y1:.31+part.y1*.64})) : [])];
-    }
+    case 140: return flowerPotShape(pottedPlantKey(meta));
     case 145: return [
       turnedBox([0.125, 0, 0, 0.875, 0.25, 1], 215, meta & 1),
       turnedBox([0.25, 0.25, 0.1875, 0.75, 0.625, 0.8125], 215, meta & 1),
@@ -1346,7 +1474,8 @@ function registryShape(id, meta) {
 }
 
 const simpleCache = new Map();
-const neighborDependent = new Set([2, 8, 9, 10, 11, 54, 64, 71, 85, 90, 101, 102, 107, 113, 132, 139, 750, 1527, 2802, 2803, 4095,
+const neighborDependent = new Set([2, 8, 9, 10, 11, 54, 85, 90, 101, 102, 107, 113, 132, 139, 750, 1527, 2802, 2803, 4095,
+  ...doorIds,releaseBlock.trappedChest,releaseBlock.stainedPane,releaseBlock.tallPlant,
   ...Array.from({length:24}, (_, i) => 2808 + i),
   ...Object.keys(STAIRS).map(Number), ...wool.map((_, color) => 4035 + color)]);
 const dynamic = new Set([...neighborDependent, 144, 751, 753, 760, 761, 762, 763, 764, 765, 766, 767, 768, 2168,
@@ -1418,7 +1547,7 @@ export function shapeDependsOnNeighbors(cell) {
 
 export function neighborCollisionShapeDependsOn(cell) {
   const [id, meta] = unpack(cell);
-  return id === 54 || id === 64 || id === 71 || isFence(id) || isPane(id) || id === 139 ||
+  return id===54 || id===releaseBlock.trappedChest || isDoor(id) || isFence(id) || isPane(id) || id===139 ||
     stairTiles(id) !== undefined || id === 750 && meta !== 0 && meta !== 8 && !wireMetadata.has(meta);
 }
 
@@ -1429,6 +1558,7 @@ export function shapeFor(cell, neighbors) {
   if (key === voxelKey) return voxelSelectionBoxes(cell.voxels);
   if (key === 'game:switch') return [box([0.375, 0.25, 0.75, 0.625, 0.65, 1], 96, GROUND_DECOR)];
   if (key === 'game:door') return [box([0, 0, 0.40625, 1, 1, 0.59375], 97, GLASS)];
+  if (key === mailboxKey) return mailboxShapes[(cell?.object?.data?.Rot ?? 0)&3];
   if (key === 'air') return AIR;
   if (key.startsWith('cover-material:')) {
     const material = Number(key.slice(15));
@@ -1439,6 +1569,8 @@ export function shapeFor(cell, neighbors) {
   if (id === 96 && hasHatchRung(cell)) {
     return [...vanillaShape(id, meta, neighbors), ...vanillaShape(65, westCellarLadder, neighbors)];
   }
+  const pottedPlant=id===flowerPot && cell?.object && releasedPlantInPot(cell);
+  if (pottedPlant) return flowerPotShape(pottedPlant);
   const cacheable = !dynamic.has(id) && !key.startsWith('cover:');
   if (cacheable && simpleCache.has(key)) return simpleCache.get(key);
   const result = (id === 79 && meta > 0 ? registryShape(id, meta) : null) ?? vanillaShape(id, meta, neighbors) ??
@@ -1498,11 +1630,6 @@ export function collisionFor(cell, neighbors) {
   if (layered) return layeredCollision(layered);
   if (keyOf(cell) === voxelKey) return voxelCollisionBoxes(cell.voxels);
   const [id, meta] = unpack(cell);
-  if (id === 64 || id === 71) {
-    const lower = meta & 8 ? unpack(neighbors?.(0,-1,0)) : [id,meta];
-    // Keep the swung leaf in the visual and selection shapes, allowing a full-width pony through.
-    if (lower[0] === id && lower[1] & 4) return AIR;
-  }
   // BlockTFHedge lowers the hedge collision top by one sixteenth; darkwood leaves use a full cube.
   if (id === 2166 && meta === 0) return [{...shapeFor(cell)[0], y1: 15 / 16}];
   if (id === 2168) return [fireflyJarCollision];

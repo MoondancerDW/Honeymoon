@@ -133,6 +133,22 @@ export function createDroppedItems({base, store, clock, collides, visible, liqui
     });
   }
 
+  function deviceDrop(stack,block,direction) {
+    if (items.size>=maxDrops) return null;
+    const position=[.71,.86,1.02].map(distance=>block.map((value,axis)=>value+.5+direction[axis]*distance))
+      .find(point=>!blocked(point));
+    if (!position) return null;
+    return {key:randomUUID(),stack,position,velocity:direction.map((value,axis)=>value*2.2+(axis===1?.26:0)),
+      resting:false,expires:clock()+lifetime};
+  }
+
+  function itemsAboveHopper([x,y,z]) {
+    return [...items.values()].filter(item=>{
+      const [ix,iy,iz]=item.position;
+      return item.expires>clock() && ix>=x && ix<x+1 && iz>=z && iz<z+1 && iy>=y+.56 && iy<y+1.6;
+    });
+  }
+
   function terrainChanged(changes) {
     if (!changes.length || !items.size) return;
     for (const item of items.values()) {
@@ -199,5 +215,6 @@ export function createDroppedItems({base, store, clock, collides, visible, liqui
       .filter(item => item.expires > now)
       .map(publicItem);
   }
-  return {drop, nearest, pick, accept, scatter, prepareScatter, terrainChanged, advance, clear, snapshot};
+  const plateEntities=()=>[...items.values()].filter(item=>item.expires>clock()).map(({position:[x,y,z]})=>({x,y,z,body:itemBody}));
+  return {drop, nearest, pick, accept, scatter, prepareScatter, deviceDrop, itemsAboveHopper, terrainChanged, advance, clear, snapshot, plateEntities};
 }

@@ -1,6 +1,7 @@
 import {basicRecipes} from '../world/survival-tools.mjs';
 import {craftingTableRecipe,workbenchRecipes} from '../world/workbench-recipes.mjs';
 import {createWorkbenchGrid} from './workbench-grid.mjs';
+import {createWorkbenchRecipesUi} from './workbench-recipes-ui.mjs';
 
 const labels={game:'Игровой',creative:'Креатив',spectator:'Наблюдатель'};
 const handRecipes=[...basicRecipes,craftingTableRecipe];
@@ -17,7 +18,8 @@ function selectMode(value,inherit=false) {
   return select;
 }
 
-export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventory,entryFor,drawItem,revive,changed,pause,resume,notice,receiveSpectator}) {
+export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventory,entryFor,drawItem,moveInventory,
+  revive,changed,pause,resume,notice,receiveSpectator}) {
   const health=element('health'), death=element('death-screen'), deathTitle=element('death-title'), reviveButton=element('revive');
   const admin=element('mode-menu'), administrator=element('mode-toggle'), list=element('mode-players');
   const selfMode=element('self-mode-toggle');
@@ -26,8 +28,22 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventor
   let cells=[];
   let state, deathTime, retry, selfUid, pending=false;
   let craftContext;
-  const workbenchGrid=createWorkbenchGrid(element('craft-grid'),{inventory,entryFor,draw:drawItem,
-    craft:grid=>submitCraft(undefined,craftContext,grid)});
+  const craftGrid=element('craft-grid');
+  const craftTabs=[element('craft-tab-grid'),element('craft-tab-recipes')];
+  const workbenchGrid=createWorkbenchGrid(craftGrid,{inventory,entryFor,draw:drawItem,moveInventory,
+    craft:(grid,repeat)=>submitCraft(undefined,craftContext,grid,repeat)});
+  const recipeBook=createWorkbenchRecipesUi(element('craft-recipes'),{inventory,entryFor,draw:drawItem,
+    fill(grid) {
+      workbenchGrid.setGrid(grid);
+      showCraftTab(0);
+      element('craft-grid-result').focus();
+    },
+    craft(grid,repeat) {
+      workbenchGrid.setGrid(grid);
+      return submitCraft(undefined,craftContext,grid,repeat);
+    },
+    quickCraft:recipe=>submitCraft(recipe,craftContext),
+  });
   const craftErrors={missing_ingredients:'В инвентаре не хватает материалов',inventory_full:'В инвентаре нет места',
     workbench_required:'Подойдите к верстаку и откройте его снова',workbench_too_far:'Верстак слишком далеко',
     stale_cell:'Верстак изменился. Откройте его снова',stale_inventory_item:'Инвентарь изменился. Разложите предметы снова',
@@ -120,10 +136,21 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventor
   });
   element('mode-close').addEventListener('click',()=>admin.close());
   element('craft-close').addEventListener('click',()=>craftMenu.close());
+  for (const [index,tab] of craftTabs.entries()) {
+    tab.addEventListener('click',()=>showCraftTab(index));
+    tab.addEventListener('keydown',event=>{
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      const active=event.key==='Home'?0:event.key==='End'?1:1-index;
+      showCraftTab(active);
+      craftTabs[active].focus();
+    });
+  }
   craftMenu.addEventListener('close',()=>{
     const workbench=craftContext?.station;
     craftContext=undefined;
     workbenchGrid.show(false);
+    recipeBook.show(false);
     if (workbench) resume?.();
   });
   craftToggle.addEventListener('click',()=>openCraft());
@@ -133,34 +160,32 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventor
     craftContext=context;
     const recipes=station ? [...handRecipes,...workbenchRecipes] : handRecipes;
     element('craft-title').textContent=station ? 'Верстак' : 'Изготовить';
-    element('craft-list').replaceChildren(...recipes.map(recipe=>craftButton(recipe,context)));
     workbenchGrid.show(true,station?3:2);
+    recipeBook.reset(station?3:2,recipes);
+    showCraftTab(0);
     pause();
     craftError.textContent='';
     craftMenu.showModal();
     return true;
   }
-  function craftButton(recipe,context) {
-    const button=document.createElement('button'),name=document.createElement('strong'),details=document.createElement('small');
-    button.type='button';
-    button.dataset.recipe=recipe.id;
-    name.textContent=recipe.title;
-    details.textContent=recipe.ingredients.map(value=>`${value.name} ×${value.count}`).join(' · ');
-    button.append(name,details);
-    button.addEventListener('click',async()=>{
-      button.disabled=true;
-      try {await submitCraft(recipe.id,context);}
-      finally {button.disabled=false;}
-    });
-    return button;
+  function showCraftTab(index) {
+    craftError.textContent='';
+    for (const [position,tab] of craftTabs.entries()) {
+      tab.setAttribute('aria-selected',String(index===position));
+      tab.tabIndex=index===position?0:-1;
+    }
+    craftGrid.hidden=index!==0;
+    recipeBook.show(index===1);
+    workbenchGrid.refresh();
   }
-  async function submitCraft(recipe,context,grid) {
+  async function submitCraft(recipe,context,grid,repeat=false) {
     if (!context || context.pending) return;
     context.pending=true;
     workbenchGrid.setBusy(true);
+    recipeBook.setBusy(true);
     craftError.textContent='';
     try {
-      const result=await craft(recipe,context.station,grid);
+      const result=await craft(recipe,context.station,grid,grid?{retain:true,repeat}:undefined);
       if (craftContext!==context || !craftMenu.open) return;
       if (result.ok && grid) workbenchGrid.setGrid(result.body.grid);
       craftError.textContent=result.ok ? 'Готово' : craftErrors[result.body?.error]??'Не удалось изготовить';
@@ -168,7 +193,10 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventor
       if (craftContext===context && craftMenu.open) craftError.textContent='Связь с сервером прервана';
     } finally {
       context.pending=false;
-      if (craftContext===context) workbenchGrid.setBusy(false);
+      if (craftContext===context) {
+        workbenchGrid.setBusy(false);
+        recipeBook.setBusy(false);
+      }
     }
   }
   reviveButton.addEventListener('click',async()=>{
@@ -179,7 +207,7 @@ export function createPlayerModeUi({element,fetchModes,changeMode,craft,inventor
     finally {reviveButton.disabled=false;}
   });
   return {update,setSelf(uid){selfUid=uid;},
-    refreshCraftInventory:workbenchGrid.refresh,
+    refreshCraftInventory() {workbenchGrid.refresh();recipeBook.refresh();},
     openWorkbench({x,y,z,hit,revision,expectedRevision}) {
       return openCraft({x,y,z,hit,expectedRevision:expectedRevision??revision??0});
     },

@@ -47,7 +47,8 @@ export function createContainerMenu({action,bagAction,entryFor,draw,inventory,pa
   const slots=side=>side==='storage'?active?.container?.slots:inventory().slots;
   const at=ref=>ref && slots(ref.side)?.[ref.slot];
   const same=(a,b)=>Boolean(a && b && a.side===b.side && a.slot===b.slot);
-  const locked=ref=>active?.portable && ref.side==='inventory' && ref.slot===active.container.inventorySlot;
+  const mailSlotBlocked=ref=>ref.side==='storage' && active?.container?.blockedSlots?.includes(ref.slot);
+  const locked=ref=>mailSlotBlocked(ref) || active?.portable && ref.side==='inventory' && ref.slot===active.container.inventorySlot;
   const ready=()=>Boolean(active?.authorized && active.container?.slots && !active.transfer);
 
   function setCursor(source) {
@@ -65,7 +66,7 @@ export function createContainerMenu({action,bagAction,entryFor,draw,inventory,pa
     if (!container) return;
     heading.textContent=plainMinecraftText(container.title);
     storage.classList.toggle('seed-bag',Boolean(active.portable && container.counts?.length===9));
-    storage.setAttribute('aria-label',active.portable?heading.textContent:'Хранилище');
+    storage.setAttribute('aria-label',active.portable||container.depositOnly?heading.textContent:'Хранилище');
     storage.setAttribute('aria-busy',String(!active.authorized || !container.slots));
     function cells(side) {
       const stacks=slots(side);
@@ -86,6 +87,11 @@ export function createContainerMenu({action,bagAction,entryFor,draw,inventory,pa
         button.setAttribute('aria-label',label);
         if (count) updateItemTooltip(button,stack,label,{entry});
         paintStack(button,stack,count);
+        if (mailSlotBlocked(position)) {
+          button.textContent='—';
+          button.title='Почтовая ячейка занята';
+          button.setAttribute('aria-label',button.title);
+        }
         button.addEventListener('click',event=>click(position,event,false));
         button.addEventListener('contextmenu',event=>{event.preventDefault();click(position,event,true);});
         button.addEventListener('dragstart',event=>{
@@ -208,6 +214,7 @@ export function createContainerMenu({action,bagAction,entryFor,draw,inventory,pa
     const context=active;
     const source=at(from);
     if (!ready()||same(from,to)||!source||locked(from)||locked(to)) return;
+    if (context.container.depositOnly && (from.side!=='inventory'||to.side!=='storage')) return;
     const carried=same(picked,from)?picked.count:0;
     context.transfer=true;
     status.textContent='';
@@ -258,8 +265,8 @@ export function createContainerMenu({action,bagAction,entryFor,draw,inventory,pa
 
   async function open(target) {
     if (active) return false;
-    const preview=contentsCache.get(cacheKey(target));
     const spec=containerSpec(target.cell);
+    const preview=spec?.ownerAccess ? undefined : contentsCache.get(cacheKey(target));
     const context={target,container:preview?.fresh ? preview.summary :
       {title:spec?.title??'Хранилище',counts:Array(spec?.size??0).fill(null)}};
     reveal(context);

@@ -1,9 +1,11 @@
 import { cellAddress } from './base.mjs';
 import { RequestError } from './errors.mjs';
-import { biblioWeaponCase, blockKey, blockState, buttonDuration, jammyAppliance, jammyLamp, jammyUseSound, manualHatch, pressurePlate, signalSides } from '../world/block-interactions.mjs';
+import { biblioWeaponCase, blockKey, blockState, buttonDuration, jammyAppliance, jammyLamp, jammyUseSound, manualHatch, pressurePlate, signalSides, weightedPlate } from '../world/block-interactions.mjs';
 import { paneOpaqueBlocks } from '../world/block-geometry-properties.mjs';
 import { PLAYER } from './physics.mjs';
-import { affectedCircuit, redstone, wireLevels } from './redstone.mjs';
+import { affectedCircuit, comparator, comparatorSignal, redstone, wireLevels } from './redstone.mjs';
+import {doorPair,isDoor,isWoodenDoor} from '../world/doors.mjs';
+import {releaseBlock} from '../world/vanilla-release.mjs';
 import { musicBlocks, noteSound } from './music-blocks.mjs';
 import { isPiston, movePiston, pistonHead } from './pistons.mjs';
 import { dispense, loadDispenser } from './dispensers.mjs';
@@ -125,14 +127,10 @@ function clickEffect(cell, active) {
 }
 
 function doorCells(current, getCell, playerOverlaps, desired) {
-  const [id, meta] = blockState(current);
-  if (id !== 64 && id !== 71) return null;
-  const {x, y, z} = current;
-  const lower = meta & 8 ? getCell(x, y - 1, z) : current;
-  const upper = meta & 8 ? current : getCell(x, y + 1, z);
-  const [lowerId, lowerMeta] = blockState(lower);
-  const [upperId, upperMeta] = blockState(upper);
-  if (lowerId !== id || upperId !== id || lowerMeta >= 8 || upperMeta < 8 || upperMeta > 15) return null;
+  const pair=doorPair(current,getCell);
+  if (!pair) return null;
+  const {lower,upper,lowerMeta,id}=pair;
+  const {x,z}=lower;
   const open = desired ?? !Boolean(lowerMeta & 4);
   if (open === Boolean(lowerMeta & 4)) return null;
   const nextLower = metaChanged(lower, id, lowerMeta ^ 4);
@@ -147,7 +145,7 @@ const woodDoors = {
   id: 'wood-doors',
   version: 1,
   prepareInteraction({current, getCell, playerOverlaps}) {
-    if (blockState(current)[0] !== 64) return null;
+    if (!isWoodenDoor(blockState(current)[0])) return null;
     const result = doorCells(current, getCell, playerOverlaps);
     if (result?.blocked) throw new RequestError(409, 'occupied');
     return result;
@@ -172,6 +170,24 @@ function hatchCell(current, id, meta, open, playerOverlaps, playerPosition, yaw)
 function plateOccupied(players, x, y, z) {
   return players.some(({x:px,y:py,z:pz,body = PLAYER}) => px + body.halfWidth > x + .125 && px - body.halfWidth < x + .875
     && pz + body.halfWidth > z + .125 && pz - body.halfWidth < z + .875 && py >= y && py < y + .25);
+}
+
+const plateInterval = id => weightedPlate(id) ? 500 : 1000;
+function weightedPlateLevel(entities, id, x, y, z) {
+  const count=entities.filter(({x:px,y:py,z:pz,body={halfWidth:.3,height:1}})=>
+    px+body.halfWidth>x+.125&&px-body.halfWidth<x+.875&&pz+body.halfWidth>z+.125&&pz-body.halfWidth<z+.875&&
+    py+body.height>y&&py<y+.25).length;
+  return Math.min(15,Math.ceil(count/(id===147?1:10)));
+}
+
+function daylightLevel({tick=6000,weather='clear'}={},sky) {
+  const fraction=((tick/24000-.25)%1+1)%1;
+  const shifted=(1-Math.cos(fraction*Math.PI))/2;
+  const angle=(fraction+(shifted-fraction)/3)*Math.PI*2;
+  const brightness=Math.max(0,Math.min(1,2*Math.cos(angle)+.5))*(weather==='rain'||weather==='snow'?11/16:1);
+  const darkening=Math.floor(11*(1-brightness));
+  const eased=angle<Math.PI?angle*.8:angle+(2*Math.PI-angle)*.2;
+  return Math.max(0,Math.min(15,Math.round(Math.max(0,sky-darkening)*Math.cos(eased))));
 }
 
 function applianceAction(cell, name) {
@@ -222,10 +238,41 @@ function weaponCaseAction(cell, playerPosition) {
 }
 
 function makeControls(base, geometry) {
+  function skyLight(get, x, y, z) {
+    let light=15;
+    for (let above=y+1; above<=base.manifest.bounds.maxY; above++) {
+      const cell=get(x,above,z), [id]=blockState(cell);
+      if (!id) continue;
+      if ([8,9,18,79,releaseBlock.leaves].includes(id)) light-=id===18||id===releaseBlock.leaves?1:3;
+      else if (paneOpaqueBlocks.has(id) || geometry.shapeFor({key:cell.cell,object:cell.object})
+        .some(box=>box.mode==='opaque'&&box.solid&&box.x0===0&&box.x1===1&&box.z0===0&&box.z1===1&&box.y0===0&&box.y1===1)) return 0;
+      if (light<=0) return 0;
+    }
+    return light;
+  }
+
+  function measureDaylight(context,current,cell) {
+    const point=pointOf(cell);
+    const next=daylightLevel(context.daylight,skyLight(current.get,...point));
+    current.schedule(point,151,1000);
+    if (blockState(cell)[1]===next) return false;
+    current.put(metaChanged(cell,151,next));
+    return true;
+  }
+
+  function updateComparator(current,cell,meta,level) {
+    const next=meta & 7 | (level?8:0);
+    if (blockState(cell)[0]===149 && next===meta && comparatorSignal(cell)===level) return false;
+    const position=pointOf(cell);
+    const object=cell.object??{type:'Comparator',position,key:`tile:${position.join(':')}`};
+    current.put({...metaChanged(cell,149,next),object:{...object,data:{...object.data,OutputSignal:level}}});
+    return true;
+  }
+
   function plan(context) {
     const {getCell, now} = context;
     const tasks = {...context.readState(WORLD, CONTROL_TASKS)?.value};
-    const updates = new Map(), effects = [];
+    const updates = new Map(), effects = [], spawned = [];
     let dirty = false;
     const get = (x, y, z) => updates.get(cellAddress(x, y, z)) ?? getCell(x, y, z);
     const put = cell => { if (base.inBounds(cell.x, cell.y, cell.z)) updates.set(at(pointOf(cell)), cell); };
@@ -242,11 +289,11 @@ function makeControls(base, geometry) {
     }
     function finish() {
       return {
-        cells: [...updates.values()], effects,
+        cells: [...updates.values()], effects, spawned,
         state: dirty ? [{owner: WORLD, key: CONTROL_TASKS, value: tasks}] : [],
       };
     }
-    return {get, put, effects, tasks, schedule, clear, finish};
+    return {get, put, effects, spawned, tasks, schedule, clear, finish, dirty:()=>dirty};
   }
 
   function updatePower(context, current, sources, due = new Set()) {
@@ -269,6 +316,11 @@ function makeControls(base, geometry) {
         if (!due.has(key) || observed.has(key)) continue;
         const cell = current.get(...point);
         const [id, meta] = blockState(cell);
+        if (comparator(id)) {
+          observed.add(key);
+          if (updateComparator(current,cell,meta,lookup.comparatorInput(point,meta))) pending.push(point);
+          continue;
+        }
         if (id !== 75 && id !== 76 && id !== 93 && id !== 94) continue;
         observed.add(key);
         const repeater = id === 93 || id === 94;
@@ -287,6 +339,12 @@ function makeControls(base, geometry) {
       for (const [key, point] of receivers) {
         const cell = current.get(...point);
         const [id, meta] = blockState(cell);
+        if (comparator(id)) {
+          const power=lookup.comparatorInput(point,meta);
+          if (id===149 && Boolean(meta & 8)===Boolean(power) && comparatorSignal(cell)===power) current.clear(key);
+          else if (!observed.has(key)) current.schedule(point,id,100);
+          continue;
+        }
         if (isPiston(id)) {
           const sides = signalSides.map((_,side) => side).filter(side => side !== (meta & 7));
           const powered = lookup.powered(point,true,sides);
@@ -317,10 +375,33 @@ function makeControls(base, geometry) {
         const side = cell.object?.data?.rot;
         const sides = id === 768 && Number.isInteger(side) && side >= 0 && side < 6 ? [side] : undefined;
         function inputPower(circuit) {
-          return (id === 27 ? circuit.poweredRailInput(point) : circuit.powered(point, true, sides)) ||
-            ((id === 64 || id === 71) && circuit.powered([cell.x, cell.y + 1, cell.z]));
+          return (id === 27 || id===157 ? circuit.poweredRailInput(point) : circuit.powered(point, true, sides)) ||
+            ((isDoor(id)||id===releaseBlock.dropper) && circuit.powered([cell.x, cell.y + 1, cell.z]));
         }
         const powered = inputPower(lookup);
+        if (id===releaseBlock.hopper) {
+          const next=(meta&7)|(powered?8:0);
+          if (next!==meta) current.put(metaChanged(cell,id,next));
+          continue;
+        }
+        if (id===releaseBlock.dropper) {
+          if (due.has(key) && !observed.has(key)) {
+            observed.add(key);
+            const plan=context.runDropper?.(cell,current.get);
+            if (plan) {
+              plan.cells.forEach(current.put);
+              current.effects.push(...plan.effects);
+              current.spawned.push(...(plan.spawned??[]));
+              pending.push(...plan.cells.map(pointOf));
+            }
+          }
+          const held=Boolean(meta&8);
+          if (powered!==held) {
+            current.put(metaChanged(current.get(...point),id,(meta&7)|(powered?8:0)));
+            if (powered && !due.has(key)) current.schedule(point,id,200);
+          }
+          continue;
+        }
         if (id === 23) {
           if (!powered) current.clear(key);
           else if (due.has(key)) {
@@ -339,8 +420,9 @@ function makeControls(base, geometry) {
           }
           continue;
         }
-        if ((id === 64 || id === 71 || manualHatch(id)) && !due.has(key) && powered === inputPower(prior)) continue;
-        if (id === 27 && prior.block(point)[0] === 27 && powered === inputPower(prior)) continue;
+        if ((isDoor(id) || manualHatch(id)) && !due.has(key) &&
+            (!isDoor(id) || prior.block(point)[0] === id) && powered === inputPower(prior)) continue;
+        if ((id === 27 || id===157) && prior.block(point)[0] === id && powered === inputPower(prior)) continue;
         applyReceiver(context, current, cell, id, meta, powered, due.has(key));
       }
     }
@@ -348,10 +430,10 @@ function makeControls(base, geometry) {
 
   function applyReceiver(context, current, cell, id, meta, powered, due) {
     const point = pointOf(cell);
-    if (id === 27) {
+    if (id === 27 || id===157) {
       const next = (meta & 7) | (powered ? 8 : 0);
       if (next !== meta) current.put(metaChanged(cell, id, next));
-    } else if (id === 64 || id === 71 || manualHatch(id)) {
+    } else if (isDoor(id) || manualHatch(id)) {
       const result = manualHatch(id) ? hatchCell(cell, id, meta, powered, context.playerOverlaps)
         : doorCells(cell, current.get, context.playerOverlaps, powered);
       if (result?.blocked) current.schedule(point, id, 100);
@@ -373,14 +455,12 @@ function makeControls(base, geometry) {
     }
   }
 
-  function triggerPlate(current, cell, id, powered) {
+  function triggerPlate(current, cell, id, level) {
     const [, meta] = blockState(cell);
-    if (Boolean(meta) !== powered) {
-      current.put(metaChanged(cell, id, Number(powered)));
-      current.effects.push(clickEffect(cell, powered));
-    }
-    if (powered) current.schedule(pointOf(cell), id, 1000);
-    return Boolean(meta) !== powered;
+    if (meta!==level) current.put(metaChanged(cell,id,level));
+    if (Boolean(meta)!==Boolean(level)) current.effects.push(clickEffect(cell,Boolean(level)));
+    if (level) current.schedule(pointOf(cell),id,plateInterval(id));
+    return meta!==level;
   }
 
   return {
@@ -398,6 +478,14 @@ function makeControls(base, geometry) {
       if (sound) return {effects: [{type: 'sound', sound, position: pointOf(cell), volume: 1, pitch: 1}]};
       if (jammyLamp(id)) return {cells: [metaChanged(cell, id === 219 ? 220 : 219, meta)]};
       if (id === 93 || id === 94) return {cells: [metaChanged(cell, id, (meta + 4) & 15)]};
+      if (comparator(id)) {
+        const current=plan(context), point=pointOf(cell);
+        current.put(metaChanged(cell,id,meta ^ 4));
+        current.effects.push(clickEffect(cell,!(meta & 4)));
+        current.clear(at(point));
+        updatePower(context,current,[point],new Set([at(point)]));
+        return current.finish();
+      }
       if (manualHatch(id)) {
         const result = hatchCell(cell, id, meta, !Boolean(meta & 4), playerOverlaps, playerPosition, context.input?.yaw);
         if (result?.blocked) throw new RequestError(409, 'occupied');
@@ -423,12 +511,12 @@ function makeControls(base, geometry) {
         for (let z = Math.floor(position.z - halfWidth); z <= Math.floor(position.z + halfWidth); z++) {
           const cell = getCell(x, y, z);
           const [id, meta] = blockState(cell);
-          if (pressurePlate(id) && !meta && plateOccupied(activePositions, x, y, z)) plates.push([cell, id]);
+          if (pressurePlate(id) && !weightedPlate(id) && !meta && plateOccupied(activePositions, x, y, z)) plates.push([cell, id]);
         }
       }
       if (!plates.length) return null;
       const current = plan(context);
-      for (const [cell, id] of plates) triggerPlate(current, cell, id, true);
+      for (const [cell, id] of plates) triggerPlate(current, cell, id, 1);
       updatePower(context, current, plates.map(([cell]) => pointOf(cell)));
       return current.finish();
     },
@@ -441,8 +529,16 @@ function makeControls(base, geometry) {
       const head = change.cell === null && pistonHead(previous,current.get);
       if (head) current.put({...head,cell:null,object:null});
       if (buttonDuration(id) && (meta & 8)) current.schedule(point, id, buttonDuration(id));
-      if (pressurePlate(id) && meta) current.schedule(point, id, 1000);
+      if (pressurePlate(id) && meta) current.schedule(point,id,plateInterval(id));
+      if (id===151) measureDaylight(context,current,change);
       updatePower(context,current,(head ? [...changed,head] : changed).map(pointOf));
+      return current.finish();
+    },
+    prepareInventoryChange(context) {
+      const current=plan(context);
+      for (const cell of context.changed) current.put(cell);
+      current.effects.push(...(context.effects??[]));
+      updatePower(context,current,context.changed.map(pointOf));
       return current.finish();
     },
     prepareCartChange(context) {
@@ -461,8 +557,30 @@ function makeControls(base, geometry) {
     prepareTick(context) {
       const current = plan(context);
       const entries = Object.entries(current.tasks).filter(([, task]) => task.at <= context.now);
-      if (!entries.length) return null;
       const sources = [], due = new Set();
+      const weightedEntities=context.weightedPlatesPresent?[...context.activePositions,...(context.plateEntities?.()??[])]:[];
+      const weightedCandidates=new Map();
+      for (const {x,y,z,body={halfWidth:.3,height:1}} of weightedEntities) {
+        for (let px=Math.floor(x-body.halfWidth);px<=Math.floor(x+body.halfWidth);px++) {
+          for (let pz=Math.floor(z-body.halfWidth);pz<=Math.floor(z+body.halfWidth);pz++) {
+            const point=[px,Math.floor(y),pz];
+            const cell=current.get(...point);
+            const [id,meta]=blockState(cell);
+            if (weightedPlate(id)&&!meta) weightedCandidates.set(at(point),cell);
+          }
+        }
+      }
+      for (const [key,cell] of weightedCandidates) {
+        if (current.tasks[key]) continue;
+        const point=pointOf(cell), [id]=blockState(cell);
+        if (triggerPlate(current,cell,id,weightedPlateLevel(weightedEntities,id,...point))) sources.push(point);
+      }
+      for (const [key,point] of context.daylightPoints??[]) {
+        if (current.tasks[key]) continue;
+        const cell=current.get(...point);
+        if (blockState(cell)[0]===151 && measureDaylight(context,current,cell)) sources.push(point);
+      }
+      if (!entries.length && !sources.length) return current.dirty() ? current.finish() : null;
       for (const [key, task] of entries) {
         current.clear(key);
         const point = key.split(',').map(Number);
@@ -476,7 +594,10 @@ function makeControls(base, geometry) {
             sources.push(point);
           }
         } else if (pressurePlate(id)) {
-          if (triggerPlate(current, cell, id, plateOccupied(context.activePositions, ...point))) sources.push(point);
+          const level=weightedPlate(id)?weightedPlateLevel(weightedEntities,id,...point):Number(plateOccupied(context.activePositions,...point));
+          if (triggerPlate(current,cell,id,level)) sources.push(point);
+        } else if (id===151) {
+          if (measureDaylight(context,current,cell)) sources.push(point);
         } else {
           due.add(key);
           sources.push(point);

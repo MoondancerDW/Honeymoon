@@ -3,6 +3,7 @@ import {extractedModel} from './extracted-models.mjs';
 import {heldLamp} from './held-light.mjs';
 import {blockFaceVertices} from './block-faces.mjs';
 import {isMicroPart,publicMicroPart} from './microblocks.mjs';
+import {releaseItemIcon} from './vanilla-release.mjs';
 
 export function offhandAppearance(stack) {
   if (!stack) return null;
@@ -55,8 +56,9 @@ export function blockItemAppearance(held,models,atlasRows=ATLAS_GRID) {
   const atlasModel = !held.part && sourceAtlasModel(cell);
   if (atlasModel?.length) return modelAppearance('terrain',atlasModel,atlasRows);
   const boxes = held.part ? coverBoxes([held.part]) : itemShapeFor(cell);
-  if (boxes[0]?.kind === 'cross') {
-    const {tile,tint} = creativeIcon(held);
+  const releaseIcon=releaseItemIcon(held.key);
+  if (releaseIcon || boxes[0]?.kind === 'cross') {
+    const {tile,tint} = releaseIcon??creativeIcon(held);
     return {family:'terrain',sprite:true,quads:[{points:[[0,0,.5],[1,0,.5],[1,1,.5],[0,1,.5]],
       uv:atlasUV(tile,fullUV,atlasRows),shade:1,tint}]};
   }

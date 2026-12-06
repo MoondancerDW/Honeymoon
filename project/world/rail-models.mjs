@@ -1,3 +1,5 @@
+import {releaseBlock} from './vanilla-release.mjs';
+
 // Legacy RenderBlocks renders the track twice with opposite winding.
 const coordinates = [
   [[1, 0], [1, 1], [0, 1], [0, 0]],
@@ -10,7 +12,8 @@ const cornersUv = [[1, 0], [1, 1], [0, 1], [0, 0]];
 
 export function railShape(id, meta) {
   const direction = id === 66 ? meta : meta & 7;
-  const tile = id === 66 ? (meta >= 6 ? 112 : 128) : id === 27 ? (meta & 8 ? 179 : 163) : 195;
+  const tile = id===66 ? (meta>=6?112:128) :
+    id===27 || id===releaseBlock.activatorRail ? (meta&8?179:163) : 195;
   const slope = direction >= 2 && direction <= 5;
   const raisesFirstEdge = direction === 2 || direction === 4;
   const corners = coordinates[orientations[direction] ?? 0].map(([x, z], index) => {

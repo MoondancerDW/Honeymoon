@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { relatedBlockStates } from '../world/block-interactions.mjs';
 import { containerSpec } from '../world/containers.mjs';
+import {releasePottedPlantKey} from '../world/decorative-blocks.mjs';
 import {publicItemText} from '../world/item-text.mjs';
+import {isMicroPart} from '../world/microblocks.mjs';
 import { isRideableMinecart } from '../world/minecarts.mjs';
 import { isRideableBoat } from '../world/boats.mjs';
 import { isWestCellarHatch, westCellarHatch, westCellarLadder } from '../world/west-cellar.mjs';
@@ -30,6 +32,7 @@ const wireTiles = new Set([...jacketTiles, 'InsRedwire']);
 
 const visibleItems = {
   ArmorStandTile: ['StandInventory', 4],
+  BookcaseTile: ['Inventory', 16],
   GenericShelfTile: ['ShelfInventory', 4],
   PotionShelfTile: ['PotionInventory', 12],
   ToolRackTile: ['RackInventory', 4],
@@ -44,7 +47,9 @@ function displayItems(inventory, slots, armor) {
     const {id, Damage = 0, Slot} = item ?? {};
     if (!Number.isInteger(id) || id <= 0 || id > 32767 || !Number.isInteger(Damage) ||
         !Number.isInteger(Slot) || Slot < 0 || Slot >= slots) continue;
-    const data = {id, Damage, Slot};
+    const part = item.HoneymoonStack?.part;
+    const data = {id, Damage, Slot, ...(item.Block === true && {Block:true}),
+      ...(id===750 && isMicroPart(part) && {material:part.material})};
     const color = item.tag?.display?.color;
     if (armor && Number.isInteger(color) && color >= 0 && color <= 0xffffff) {
       data.tag = {display: {color}};
@@ -66,9 +71,13 @@ export function displayObject(object) {
       data[key] = value;
     }
   }
+  const pottedPlant=releasePottedPlantKey(object.data?.pottedPlant);
+  if (pottedPlant) data.pottedPlant=pottedPlant;
   if (Object.hasOwn(visibleItems, object.type)) {
     const [field, slots] = visibleItems[object.type];
-    data[field] = displayItems(object.data?.[field], slots, object.type === 'ArmorStandTile');
+    if (object.type !== 'BookcaseTile' || Array.isArray(object.data?.[field])) {
+      data[field] = displayItems(object.data?.[field], slots, object.type === 'ArmorStandTile');
+    }
   }
   if (jacketTiles.has(object.type)) {
     if (Number.isInteger(object.data?.post)) data.post = object.data.post & 255;

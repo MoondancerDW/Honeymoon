@@ -14,6 +14,7 @@ import {isDecoration,paintingHit} from '../world/paintings.mjs';
 import {isChiselMaterial, voxelBox, voxelMaterialAt} from '../world/voxel-chisel.mjs';
 import {chiselMaterialKey, chiselVoxelAtHit} from '../world/chisel-surface.mjs';
 import {JUMP_CHARGE_BONUS,JUMP_CHARGE_HOVER_SECONDS,ponyAbilities} from '../world/pony-abilities.mjs';
+import {releaseBlock} from '../world/vanilla-release.mjs';
 
 const {height: HEIGHT, eye: EYE} = PLAYER;
 const {collisionFor} = geometry;
@@ -23,6 +24,9 @@ const CAMERA_OFFSET = 4;
 const CAMERA_RADIUS = .1;
 const JUMP_ASCENT_GRAVITY = 20;
 const MINECRAFT_TICK = .05;
+const PACKED_ICE = `legacy:${releaseBlock.packedIce}:0`;
+const ICE_SLIPPERINESS = .98;
+const HORIZONTAL_FRICTION = .91;
 const MINECRAFT_JUMP_SPEED = .42 / MINECRAFT_TICK;
 const nextMinecraftJumpSpeed = speed => (speed - .08 / MINECRAFT_TICK) * .98;
 const CHARGED_JUMP_SPEED = Math.sqrt(2 * JUMP_ASCENT_GRAVITY * JUMP_CHARGE_BONUS);
@@ -157,6 +161,7 @@ export class Movement {
     this.grounded = false;
     this.medium = null;
     this.pendingPlacement = null;
+    this.iceMotion = null;
     this.cellAt = (...coordinates) => this.world.cellAt(...coordinates);
   }
 
@@ -296,10 +301,11 @@ export class Movement {
     this.grounded = false;
   }
 
-  resetFall() {
+  resetFall({keepIce=false}={}) {
     this.fall = 0;
     this.jumpArc = undefined;
     this.gliding = false;
+    if (!keepIce) this.iceMotion = null;
   }
 
   cancelSlowFall() {
@@ -404,6 +410,20 @@ export class Movement {
     return delta + (initial + this.fall) * .5 * remaining;
   }
 
+  iceVelocity(position,dx,dz,step,medium) {
+    if (this.grounded) {
+      const ground=this.cellAt(Math.floor(position.x),Math.floor(position.y-EPSILON),Math.floor(position.z));
+      if ((ground?.key??ground)===PACKED_ICE && !medium) {
+        const retention=(HORIZONTAL_FRICTION*ICE_SLIPPERINESS)**(step/MINECRAFT_TICK);
+        const previous=this.iceMotion??[0,0];
+        this.iceMotion=[dx+(previous[0]-dx)*retention,dz+(previous[1]-dz)*retention];
+        return this.iceMotion;
+      }
+    }
+    this.iceMotion=null;
+    return null;
+  }
+
   update(position, dx, dz, jump, dt, {descend = false, rise = jump, swimPitch = 0, recordStep, automatic = false,
     chargeHeld = false, availableCharge} = {}) {
     this.medium = movementMedium(this.cellAt, position.x, position.y, position.z, this.world.models);
@@ -442,8 +462,11 @@ export class Movement {
       if (chargedJump) arc.beginBoost = false;
       const drag = swimming ? .88 : startMedium === 'water' ? .48 : startMedium === 'lava' ? .29 : startMedium === 'ladder' ? .62 : 1;
       const swimOut = submerged && rise && !descend;
-      const wallX = this.horizontal(position, 'x',(dx*drag+current[0])*step,swimOut);
-      const wallZ = this.horizontal(position, 'z',(dz*drag+current[2])*step,swimOut);
+      const ice=this.iceVelocity(position,dx*drag,dz*drag,step,startMedium);
+      const wallX = this.horizontal(position, 'x',((ice?.[0]??dx*drag)+current[0])*step,swimOut);
+      const wallZ = this.horizontal(position, 'z',((ice?.[1]??dz*drag)+current[2])*step,swimOut);
+      if (this.iceMotion && wallX) this.iceMotion[0]=0;
+      if (this.iceMotion && wallZ) this.iceMotion[1]=0;
       this.medium = movementMedium(this.cellAt, position.x, position.y, position.z, this.world.models);
       if (!descend && (wallX || wallZ)) {
         if (this.medium === 'ladder') this.fall = 2.4;
@@ -503,7 +526,7 @@ export class Movement {
     this.grounded = hit && amount < 0;
     if (hit) {
       const slowed = amount > 0 && this.jumpArc?.slowDescent;
-      this.resetFall();
+      this.resetFall({keepIce:true});
       if (slowed) this.gliding = true;
     }
   }

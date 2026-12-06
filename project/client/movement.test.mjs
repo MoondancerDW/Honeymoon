@@ -5,12 +5,12 @@ import {FREE_FALL_START_SPEED,POSITION_STEP_LIMIT,WORLD_GRAVITY,playerBody} from
 import {JUMP_CHARGE_HEIGHT} from '../world/pony-abilities.mjs';
 
 const manifest = {bounds:{minX:-8,maxX:8,minY:0,maxY:15,minZ:-8,maxZ:8}};
-function worldFor(obstacles) {
+function worldFor(obstacles,ground='legacy:1:0') {
   return {
     manifest,
     hasChunk: () => true,
     cellAt(x,y,z) {
-      return y === 0 ? 'legacy:1:0' : obstacles.get([x,y,z].join(',')) || null;
+      return y === 0 ? ground : obstacles.get([x,y,z].join(',')) || null;
     }
   };
 }
@@ -21,6 +21,20 @@ function walk(obstacles) {
   for (let i=0;i<22;i++) movement.update(position,3.8,0,false,.016);
   return position;
 }
+
+test('packed ice sustains motion after release without changing the existing ground behavior',()=>{
+  const travel=ground=>{
+    const movement=new Movement(worldFor(new Map(),ground));
+    const position={x:-3,y:1,z:.5};
+    for (let frame=0;frame<45;frame++) movement.update(position,3.8,0,false,.016);
+    const release=position.x;
+    for (let frame=0;frame<30;frame++) movement.update(position,0,0,false,.016);
+    return position.x-release;
+  };
+  assert.ok(travel('legacy:174:0')>.5);
+  assert.equal(travel('legacy:1:0'),0);
+  assert.equal(travel('legacy:79:0'),0);
+});
 
 test('walks up a lower slab with room above', () => {
   const position = walk([['0,1,0','legacy:44:0']]);

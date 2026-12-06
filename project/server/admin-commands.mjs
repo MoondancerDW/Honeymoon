@@ -1,8 +1,9 @@
 import {limitChatText} from '../world/chat-text.mjs';
 import {tickFromTime} from '../world/world-time.mjs';
 import {RequestError} from './errors.mjs';
+import {auditQuery} from './world-audit.mjs';
 
-const commandPattern = /^\/(tp|vanish|creative|time|weather)(?=\s|$)/iu;
+const commandPattern = /^\/(tp|vanish|creative|time|weather|history)(?=\s|$)/iu;
 const forbiddenText = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u;
 const weatherOrder = ['clear','rain','cloudy','snow'];
 const weatherNames = {clear:'clear',rain:'rain',cloud:'cloudy',snow:'snow'};
@@ -77,7 +78,7 @@ function timeSettings(argument) {
 }
 
 export function createAdminCommands({
-  isAdmin, profiles, teleport, toggleSpectator, toggleCreative, setTime, getWeather, setWeather,
+  isAdmin, profiles, teleport, toggleSpectator, toggleCreative, setTime, getWeather, setWeather, readAudit,
 }) {
   return {
     async execute(actor, message) {
@@ -90,6 +91,13 @@ export function createAdminCommands({
       if (limitChatText(text) !== text || forbiddenText.test(text)) invalidCommand();
       const argument = text.slice(match[0].length).trim();
 
+      if (command==='history' && readAudit) {
+        const [x,y,z,before,...extra]=argument.split(/\s+/u);
+        if (extra.length || !z) throw new RequestError(400,'invalid_audit_query');
+        const parameters=new URLSearchParams({x,y,z,limit:'12',...(before && {before})});
+        const result=readAudit(auditQuery(parameters));
+        return {command,result};
+      }
       if (command === 'tp') {
         if (!argument) invalidCommand();
         const [from,to] = teleportTargets(parseNames(argument),actor,nameLookup(profiles()));

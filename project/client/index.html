@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#141f25">
   <meta name="apple-mobile-web-app-title" content="Lilium Moonlight">
-  <meta name="honeymoon-build" content="41">
+  <meta name="honeymoon-build" content="42">
   <link rel="icon" type="image/png" href="/honeymoon-icon-192.png">
   <link rel="apple-touch-icon" href="/honeymoon-icon-192.png">
   <link rel="manifest" href="/honeymoon.webmanifest">
@@ -443,11 +443,17 @@
       <div class="document-actions"><button id="mode-close" type="button">Готово</button></div>
     </dialog>
     <dialog id="craft-menu" class="inventory-document" aria-labelledby="craft-title">
-      <h2 id="craft-title">Изготовить</h2>
-      <div id="craft-grid" hidden></div>
-      <div id="craft-list"></div>
+      <header class="craft-header">
+        <h2 id="craft-title">Изготовить</h2>
+        <button id="craft-close" type="button">Закрыть</button>
+      </header>
+      <div class="craft-tabs" role="tablist" aria-label="Режим изготовления">
+        <button id="craft-tab-grid" type="button" role="tab" aria-selected="true" aria-controls="craft-grid">Сетка</button>
+        <button id="craft-tab-recipes" type="button" role="tab" aria-selected="false" aria-controls="craft-recipes" tabindex="-1">Рецепты</button>
+      </div>
+      <div id="craft-grid" role="tabpanel" aria-labelledby="craft-tab-grid" hidden></div>
+      <div id="craft-recipes" role="tabpanel" aria-labelledby="craft-tab-recipes" hidden></div>
       <p id="craft-error" role="status"></p>
-      <div class="document-actions"><button id="craft-close" type="button">Закрыть</button></div>
     </dialog>
     <dialog id="container-menu" class="inventory-document" aria-labelledby="container-title">
       <h2 id="container-title">Хранилище</h2>

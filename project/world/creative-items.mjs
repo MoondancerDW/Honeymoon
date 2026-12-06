@@ -1,5 +1,6 @@
 import {coverBoxes} from './geometry.mjs';
 import {isMicroPart, microblockPattern} from './microblocks.mjs';
+import {vanillaReleaseItems} from './vanilla-release.mjs';
 
 export const CREATIVE_MINECART_KEY = 'creative:328:0';
 export const CREATIVE_BOAT_KEY = 'creative:333:0';
@@ -19,6 +20,7 @@ export const itemPlacementCells = new Map([
   ['creative:380:0','legacy:118:0'],
   ['creative:390:0','legacy:140:0'],
   ...Array.from({length:5},(_,damage)=>[`creative:397:${damage}`,'legacy:144:1']),
+  ...vanillaReleaseItems.filter(item=>item.blockKey).map(item=>[item.key,item.blockKey]),
 ]);
 
 // RedPower's legacy item damage stores its material in the low byte and

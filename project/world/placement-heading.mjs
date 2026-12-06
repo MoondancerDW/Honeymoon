@@ -1,7 +1,9 @@
 import {blockKey,blockState,signalSides} from './block-interactions.mjs';
+import {releaseBlock} from './vanilla-release.mjs';
 
-const frontSideBlocks=new Set([54,61,62,130]);
-const stairs=new Set([53,67,108,109,114,128,134,135,136,3247]);
+const frontSideBlocks=new Set([54,61,62,130,releaseBlock.trappedChest]);
+const stairs=new Set([53,67,108,109,114,128,134,135,136,3247,
+  releaseBlock.quartzStairs,releaseBlock.acaciaStairs,releaseBlock.darkOakStairs]);
 const lookingFaces=[3,5,2,4];
 const wallAttachment=new Set([65,106,127,131,144]);
 
@@ -30,19 +32,25 @@ export function orientWallAttachment(key,{against},target) {
   }
 }
 
-export function orientPlacedBlock(key,{yaw,hit,against,creative},target) {
+export function orientPlacedBlock(key,{yaw,pitch=0,hit,against,creative},target) {
   const face=placementFace(target,against);
   if (face<0) return key;
   const [id,meta]=blockState(key);
   const top=face===0 || face>=2 && hit?.y-target.y>.5;
+  const axis=face>=4?4:face>=2?8:0;
+  if (id===releaseBlock.log || id===releaseBlock.hay) return blockKey(id,(meta&1)|axis);
+  if (id===releaseBlock.quartz && meta>=2) return blockKey(id,[2,3,4][axis>>2]);
+  if (id===releaseBlock.hopper) return blockKey(id,face===0?0:face^1);
+  if (id===releaseBlock.woodSlab || id===releaseBlock.quartzSlab) return blockKey(id,(meta&1)|(top?8:0));
   if (id===17 && (meta&12)!==12) {
-    return blockKey(id,(meta&3)|(face>=4?4:face>=2?8:0));
+    return blockKey(id,(meta&3)|axis);
   }
   if (id===44 || id===126 || id===3248 || id>=4051 && id<=4066) {
     return blockKey(id,(meta&7)|(top?8:0));
   }
   if (yaw===undefined) return key;
   const heading=placementHeading(yaw);
+  if (id===releaseBlock.dropper) return blockKey(id,Math.abs(pitch)>Math.PI/3?Number(pitch<0):lookingFaces[heading]);
   if (frontSideBlocks.has(id)) return blockKey(id,lookingFaces[heading]);
   if (id===86 || id===91) return blockKey(id,-heading&3);
   if (id===90) return blockKey(id,heading&1?2:1);

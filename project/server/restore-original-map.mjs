@@ -7,7 +7,10 @@ import {parseArgs} from 'node:util';
 import {backupState} from './backup.mjs';
 import {cellAddress,loadBase} from './base.mjs';
 import {openStore} from './store.mjs';
+import {forgetFurnace} from './furnaces.mjs';
 import {pistonHead} from './pistons.mjs';
+import {isDoor} from '../world/doors.mjs';
+import {isFurnace} from '../world/furnace-rules.mjs';
 import {blockState,signalSides} from '../world/block-interactions.mjs';
 import {chiselSourceVolume} from '../world/chisel-surface.mjs';
 import {coverBoxes,shapeFor} from '../world/geometry.mjs';
@@ -82,7 +85,7 @@ function companion(base, change) {
   const source = get(x,y,z);
   const [id,meta] = blockState(source);
   if (id === 26) return bedMate(source,source,get);
-  if (id === 64 || id === 71) {
+  if (isDoor(id)) {
     const other = get(x,y+(meta & 8 ? -1 : 1),z);
     const [nextId,nextMeta] = blockState(other);
     return nextId === id && Boolean(meta & 8) !== Boolean(nextMeta & 8) ? other : null;
@@ -148,6 +151,7 @@ export function restoreOriginalEdits(base,store,{verifyChunk=()=>{},expectedRevi
     if (!planned.size) return result;
     result.revision = store.nextRevision();
     for (const {change,owner,parts,kind,count} of planned.values()) {
+      if (isFurnace(change)) forgetFurnace(store,change);
       store.writeEdit({...change,revision:result.revision},JSON.stringify(base.getCell(...coordinates(change))),owner,parts,false);
       result[kind] += count;
     }

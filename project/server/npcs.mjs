@@ -61,6 +61,7 @@ export function createNpcs({generated,store,creativeBlocks,creativeItems,adminKe
     editorAvailable:auth.available,
     sounds,
     snapshot:player=>({npcs:actors.snapshot(location(player)),editor:auth.isAdmin(player),editorAvailable:auth.available}),
+    plateEntities:actors.plateEntities,
     projectileTargets:player=>actors.snapshot(location(player)).filter(npc=>npc.health>0).map(npc=>({
       id:{npc:npc.id},...npc.position,height:1.6*clamp(npc.scale,.35,2.5),halfWidth:.35*clamp(npc.scale,.35,2.5),
     })),

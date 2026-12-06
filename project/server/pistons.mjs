@@ -1,11 +1,14 @@
 import {blockKey,blockState,signalSides} from '../world/block-interactions.mjs';
+import {doorIds} from '../world/doors.mjs';
+import {releaseBlock} from '../world/vanilla-release.mjs';
 
 export const isPiston = id => id === 29 || id === 33;
 
 const axes = ['x','y','z'];
 const position = cell => axes.map(axis => cell[axis]);
 const target = (cell,step,distance = 1) => position(cell).map((value,index) => value + distance * step[index]);
-const blockedIds = new Set([7,26,29,33,34,36,49,52,54,63,64,68,71,90,116,119,120,130,137,138]);
+const blockedIds = new Set([7,26,29,33,34,36,49,52,54,63,68,90,116,119,120,130,137,138,
+  ...doorIds,releaseBlock.trappedChest,releaseBlock.hopper,releaseBlock.dropper,releaseBlock.tallPlant]);
 const clearing = cell => ({...cell,cell:null,object:null});
 
 export function pistonHead(cell,getCell) {

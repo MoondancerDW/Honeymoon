@@ -1,8 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { publicMicroPart } from '../world/microblocks.mjs';
+import {auditOutboxSchema,createWorldAudit} from './world-audit.mjs';
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 const chatTimestamp = "CASE WHEN json_type(message,'$.at')='integer' THEN json_extract(message,'$.at') END";
 const MiB = 1024 * 1024;
 export const receiptLimits = Object.freeze({age:15*60_000,entryBytes:256*1024,
@@ -178,6 +179,7 @@ function migrate(db) {
       if (!columns.has('used_device_type')) db.exec(`ALTER TABLE access_invites ADD COLUMN used_device_type TEXT
         CHECK (used_device_type IN ('desktop','mobile','tablet'));`);
     }
+    if (version < 12) db.exec(auditOutboxSchema);
     db.exec(`
       CREATE TABLE IF NOT EXISTS player_profiles (
         player TEXT PRIMARY KEY REFERENCES players(id),
@@ -198,11 +200,14 @@ function tokenHash(token) {
 
 export function openStore(filename) {
   const db = new DatabaseSync(filename);
+  let audit;
   try {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
     migrate(db);
     db.exec('CREATE INDEX IF NOT EXISTS edits_by_revision ON edits(revision)');
     db.exec(`CREATE INDEX IF NOT EXISTS chat_by_timestamp ON chat_entries(${chatTimestamp})`);
+    audit=createWorldAudit(db,filename);
+    audit.maintain();
   } catch (error) {
     db.close();
     throw error;
@@ -213,6 +218,8 @@ export function openStore(filename) {
   const findPlayer = statement('SELECT id FROM players WHERE token_hash=?');
   const addPlayer = statement('INSERT INTO players(id,token_hash) VALUES (?,?)');
   const readProfile = statement('SELECT nickname,skin_hash AS skinHash FROM player_profiles WHERE player=?');
+  const readAuditName = statement(`SELECT COALESCE(player_profiles.nickname,players.profile_name,players.id) AS name
+    FROM players LEFT JOIN player_profiles ON player_profiles.player=players.id WHERE players.id=?`);
   const writeNickname = statement(`INSERT INTO player_profiles(player,nickname) VALUES (?,?)
     ON CONFLICT(player) DO UPDATE SET nickname=excluded.nickname`);
   const writeSkin = statement(`INSERT INTO player_profiles(player,skin_hash,skin_png) VALUES (?,?,?)
@@ -239,6 +246,7 @@ export function openStore(filename) {
     }
   }
   const readState = statement('SELECT version,value FROM module_state WHERE module=? AND owner=? AND key=?');
+  const removeState = statement('DELETE FROM module_state WHERE module=? AND owner=? AND key=?');
   const writeState = statement(`INSERT INTO module_state VALUES (?,?,?,?,?) ON CONFLICT(module,owner,key)
     DO UPDATE SET version=excluded.version,value=excluded.value`);
   const readPonyTraits = player => {
@@ -321,8 +329,12 @@ export function openStore(filename) {
 
   return {
     db,
+    audit,
+    auditPlayerName: player=>readAuditName.get(player)?.name ?? player,
     atomic: run => transaction(db, run),
-    close: () => db.close(),
+    close() {
+      try { audit.close(); } finally { db.close(); }
+    },
     baseHash: () => readMeta.get('base_hash')?.value,
     worldRevision,
     nextRevision() {
@@ -417,6 +429,9 @@ export function openStore(filename) {
     },
     putState(module, owner, key, version, value) {
       writeState.run(module, owner, key, version, JSON.stringify(value));
+    },
+    deleteState(module, owner, key) {
+      removeState.run(module,owner,key);
     },
     getEdit(x, y, z) {
       return unpackEdit(readEdit.get(x, y, z));
